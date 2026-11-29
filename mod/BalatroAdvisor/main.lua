@@ -1,0 +1,1062 @@
+-- Balatro Advisor v2.4 - Steamodded Entry, Async Coroutine Runner, Hand + Consumables + Shop + All Packs HUD
+
+local mod_path = SMODS.current_mod.path
+local Engine = assert(loadfile(mod_path .. "advisor_engine.lua"))()
+local ShopAdvisor = assert(loadfile(mod_path .. "shop_advisor.lua"))()
+local ConsumableAdvisor = assert(loadfile(mod_path .. "consumable_advisor.lua"))()
+local PackAdvisor = assert(loadfile(mod_path .. "pack_advisor.lua"))()
+
+BALATRO_ADVISOR = {
+    engine = Engine,
+    shop = ShopAdvisor,
+    consumable = ConsumableAdvisor,
+    pack = PackAdvisor,
+    result = nil,
+    mode = nil, -- "HAND", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
+    collapsed = false,
+    last_sig = nil,
+    co = nil,
+    co_sig = nil,
+    delay_timer = 0,
+    sig_poll_timer = 0,
+    hud = nil,
+}
+
+local function is_pack_mode(mode)
+    return mode == "BUFFOON_PACK"
+        or mode == "TAROT_PACK"
+        or mode == "PLANET_PACK"
+        or mode == "SPECTRAL_PACK"
+        or mode == "STANDARD_PACK"
+end
+
+local function get_active_mode()
+    if not G then return nil end
+    if G.STATE == G.STATES.SELECTING_HAND then
+        if G.hand and G.hand.cards and #G.hand.cards > 0 then
+            return "HAND"
+        end
+    elseif G.STATE == G.STATES.SHOP then
+        if (G.shop_jokers and G.shop_jokers.cards)
+            or (G.shop_booster and G.shop_booster.cards)
+            or (G.shop_vouchers and G.shop_vouchers.cards) then
+            return "SHOP"
+        end
+    elseif G.STATE == G.STATES.BUFFOON_PACK then
+        if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
+            return "BUFFOON_PACK"
+        end
+    elseif G.STATE == G.STATES.TAROT_PACK then
+        if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
+            return "TAROT_PACK"
+        end
+    elseif G.STATE == G.STATES.PLANET_PACK then
+        if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
+            return "PLANET_PACK"
+        end
+    elseif G.STATE == G.STATES.SPECTRAL_PACK then
+        if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
+            return "SPECTRAL_PACK"
+        end
+    elseif G.STATE == G.STATES.STANDARD_PACK then
+        if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
+            return "STANDARD_PACK"
+        end
+    end
+    return nil
+end
+
+-- Lightweight fingerprint of the current decision state
+local function compute_state_signature(mode)
+    if not mode then return nil end
+
+    local parts = {
+        mode,
+        tostring(G.GAME and G.GAME.dollars or 0),
+        tostring(G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante or 1),
+        tostring(G.jokers and G.jokers.config and G.jokers.config.card_limit or 5),
+        tostring(G.consumeables and G.consumeables.config and G.consumeables.config.card_limit or 2),
+        tostring(G.consumeables and G.consumeables.cards and #G.consumeables.cards or 0),
+    }
+
+    if mode == "HAND" then
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.blind and G.GAME.blind.name or "")
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.blind and G.GAME.blind.chips or 0)
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.chips or 0)
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.current_round and G.GAME.current_round.hands_left or 0)
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.current_round and G.GAME.current_round.discards_left or 0)
+        parts[#parts + 1] = tostring(G.GAME and G.GAME.current_round and G.GAME.current_round.discards_used or 0)
+        parts[#parts + 1] = tostring(#(G.deck and G.deck.cards or {}))
+        parts[#parts + 1] = "H:"
+        for _, c in ipairs(G.hand.cards) do
+            parts[#parts + 1] = tostring(c.sort_id or 0)
+                .. ":" .. tostring(c.facing or "")
+                .. ":" .. tostring(c.base and c.base.id or 0)
+                .. ":" .. tostring(c.base and c.base.suit or "")
+                .. ":" .. tostring(c.ability and c.ability.effect or "")
+                .. ":" .. tostring(c.seal or "")
+                .. ":" .. tostring(c.debuff and 1 or 0)
+        end
+        parts[#parts + 1] = "C:"
+        if G.consumeables and G.consumeables.cards then
+            for _, c in ipairs(G.consumeables.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.config and c.config.center and c.config.center.key or "")
+                    .. ":" .. tostring(c.debuff and 1 or 0)
+            end
+        end
+    elseif mode == "SHOP" then
+        parts[#parts + 1] = "SJ:"
+        if G.shop_jokers and G.shop_jokers.cards then
+            for _, c in ipairs(G.shop_jokers.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.cost or 0)
+                    .. ":" .. tostring(c.facing or "")
+                    .. ":" .. tostring(c.ability and c.ability.set or "")
+            end
+        end
+        parts[#parts + 1] = "SB:"
+        if G.shop_booster and G.shop_booster.cards then
+            for _, c in ipairs(G.shop_booster.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.cost or 0)
+                    .. ":" .. tostring(c.facing or "")
+            end
+        end
+        parts[#parts + 1] = "SV:"
+        if G.shop_vouchers and G.shop_vouchers.cards then
+            for _, c in ipairs(G.shop_vouchers.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.cost or 0)
+                    .. ":" .. tostring(c.facing or "")
+            end
+        end
+    else
+        -- Booster pack states
+        parts[#parts + 1] = "PC:" .. tostring(G.GAME and G.GAME.pack_choices or 0)
+        parts[#parts + 1] = "P:"
+        if G.pack_cards and G.pack_cards.cards then
+            for _, c in ipairs(G.pack_cards.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.facing or "")
+                    .. ":" .. tostring(c.ability and c.ability.set or "")
+                    .. ":" .. tostring(c.config and c.config.center and c.config.center.key or "")
+                    .. ":" .. tostring(c.base and c.base.id or 0)
+                    .. ":" .. tostring(c.seal or "")
+            end
+        end
+        if (mode == "TAROT_PACK" or mode == "SPECTRAL_PACK") and G.hand and G.hand.cards then
+            parts[#parts + 1] = "PH:"
+            for _, c in ipairs(G.hand.cards) do
+                parts[#parts + 1] = tostring(c.sort_id or 0)
+                    .. ":" .. tostring(c.facing or "")
+                    .. ":" .. tostring(c.base and c.base.id or 0)
+                    .. ":" .. tostring(c.base and c.base.suit or "")
+                    .. ":" .. tostring(c.ability and c.ability.effect or "")
+                    .. ":" .. tostring(c.seal or "")
+            end
+        end
+    end
+
+    parts[#parts + 1] = "J:"
+    if G.jokers and G.jokers.cards then
+        for _, j in ipairs(G.jokers.cards) do
+            parts[#parts + 1] = tostring(j.sort_id or 0)
+                .. ":" .. tostring(j.sell_cost or 0)
+                .. ":" .. tostring(j.debuff and 1 or 0)
+                .. ":" .. tostring(j.ability and j.ability.invis_rounds or 0)
+                .. ":" .. tostring(j.ability and j.ability.perish_tally or 0)
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+function BALATRO_ADVISOR.hide_hud()
+    if BALATRO_ADVISOR.hud then
+        pcall(function() BALATRO_ADVISOR.hud:remove() end)
+        BALATRO_ADVISOR.hud = nil
+    end
+end
+
+local function build_shop_hud_definition(res)
+    local header_color = G.C.GREY
+    if res.action == "BUY" or res.action == "PICK" then
+        header_color = G.C.GREEN
+    elseif res.action == "SWAP" then
+        header_color = G.C.ORANGE
+    elseif res.action == "SELL" then
+        header_color = G.C.RED
+    elseif res.action == "SKIP" then
+        header_color = G.C.BLUE
+    end
+
+    local btn_nodes = {}
+
+    if res.buy_card then
+        local lbl = res.is_pack and "[1] Focus Pick" or "[1] Focus Buy"
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.GREEN,
+                r = 0.1,
+                padding = 0.06,
+                minw = 1.45,
+                emboss = 0.04,
+                button = "advisor_focus_buy",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = lbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    if res.sell_card then
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.RED,
+                r = 0.1,
+                padding = 0.06,
+                minw = 1.45,
+                emboss = 0.04,
+                button = "advisor_focus_sell",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[2] Focus Sell", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    if res.joker_opt then
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.ORANGE,
+                r = 0.1,
+                padding = 0.06,
+                minw = 1.35,
+                emboss = 0.04,
+                button = "advisor_sort_jokers",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[3] Sort Jokers", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    btn_nodes[#btn_nodes + 1] = {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = G.C.GREY,
+            r = 0.1,
+            padding = 0.06,
+            minw = 0.50,
+            emboss = 0.04,
+            button = "advisor_toggle_collapse",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+
+    local rows = {
+        {
+            n = G.UIT.R,
+            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.05, minw = 5.4 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.headline or "Shop Advisor", scale = 0.31, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+
+    if res.subline and res.subline ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.02 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.subline, scale = 0.26, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+
+    rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.03 },
+        nodes = btn_nodes,
+    }
+
+    return {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.DYN_UI.BOSS_MAIN,
+            r = 0.14,
+            padding = 0.08,
+            emboss = 0.05,
+        },
+        nodes = rows,
+    }
+end
+
+local function build_pack_hud_definition(res)
+    local header_color = G.C.GREEN
+    if res.action == "SKIP" then
+        header_color = G.C.BLUE
+    elseif res.pack_type == "SPECTRAL" or res.pack_type == "TAROT" then
+        header_color = G.C.PURPLE
+    end
+
+    local btn_nodes = {}
+    if res.action == "PICK" and res.pick_card then
+        local has_targets = res.targets and #res.targets > 0
+        local lbl
+        if res.is_death and has_targets then
+            lbl = "[1] Align & Prep Death"
+        elseif has_targets then
+            lbl = "[1] Prep Targets & Card"
+        elseif res.pack_type == "TAROT" or res.pack_type == "SPECTRAL" then
+            lbl = "[1] Focus Use"
+        else
+            lbl = "[1] Focus Pick"
+        end
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = (res.pack_type == "SPECTRAL" or res.pack_type == "TAROT") and G.C.PURPLE or G.C.GREEN,
+                r = 0.1,
+                padding = 0.06,
+                minw = 1.65,
+                emboss = 0.04,
+                button = "advisor_prep_pack_pick",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = lbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    btn_nodes[#btn_nodes + 1] = {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = G.C.GREY,
+            r = 0.1,
+            padding = 0.06,
+            minw = 0.50,
+            emboss = 0.04,
+            button = "advisor_toggle_collapse",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+
+    local rows = {
+        {
+            n = G.UIT.R,
+            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.05, minw = 5.4 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.headline or "Pack Advisor", scale = 0.31, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+
+    if res.subline and res.subline ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.02 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.subline, scale = 0.26, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+
+    rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.03 },
+        nodes = btn_nodes,
+    }
+
+    return {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.DYN_UI.BOSS_MAIN,
+            r = 0.14,
+            padding = 0.07,
+            emboss = 0.05,
+        },
+        nodes = rows,
+    }
+end
+
+local function build_hud_definition()
+    local res = BALATRO_ADVISOR.result
+
+    if BALATRO_ADVISOR.collapsed then
+        return {
+            n = G.UIT.ROOT,
+            config = { align = "cm", colour = G.C.CLEAR },
+            nodes = {
+                {
+                    n = G.UIT.R,
+                    config = {
+                        align = "cm",
+                        colour = G.C.DYN_UI.MAIN,
+                        r = 0.12,
+                        padding = 0.08,
+                        emboss = 0.04,
+                        button = "advisor_toggle_collapse",
+                        hover = true,
+                    },
+                    nodes = {
+                        { n = G.UIT.T, config = { text = "Advisor [H]", scale = 0.33, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                    },
+                },
+            },
+        }
+    end
+
+    if res and res.is_shop then
+        return build_shop_hud_definition(res)
+    end
+    if res and res.is_pack then
+        return build_pack_hud_definition(res)
+    end
+
+    -- Hand selection UI
+    local header_color = G.C.BLUE
+    local headline = "Analyzing..."
+    local cards_line = ""
+    local subline = ""
+    local bonus_line = ""
+
+    if res and res.error then
+        header_color = G.C.RED
+        headline = res.error
+    elseif res and res.best_play then
+        local bp = res.best_play
+        local play_cards = bp.ordered_cards or bp.cards
+        local cr = res.cons_rec
+
+        if res.action == "USE_CONSUMABLE" and cr then
+            header_color = cr.beats_blind and G.C.PURPLE or G.C.RED
+            if cr.is_rng_last_resort then
+                headline = string.format("LAST RESORT: Use %s (%s)", cr.name, cr.note or "try luck!")
+                cards_line = string.format("Without it: %s (%s) < Need %s", bp.hand_name, Engine.format_num(bp.min), Engine.format_num(res.needed))
+                subline = "Click [4] then USE before playing final hand!"
+            else
+                local target_str = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
+                local new_score_str = cr.score.min == cr.score.max
+                    and Engine.format_num(cr.score.min)
+                    or (Engine.format_num(cr.score.min) .. "-" .. Engine.format_num(cr.score.max))
+                headline = string.format(
+                    "USE %s%s -> %s (%s) - %s",
+                    cr.name,
+                    target_str,
+                    cr.score.hand_name,
+                    new_score_str,
+                    cr.urgency_reason or "Use now!"
+                )
+                if cr.is_death and #cr.targets == 2 then
+                    cards_line = string.format("Death: [%s] LEFT becomes copy of [%s] RIGHT", Engine.format_cards({ cr.targets[1] }), Engine.format_cards({ cr.targets[2] }))
+                elseif #cr.targets > 0 then
+                    cards_line = "Then play: " .. Engine.format_cards(cr.score.cards or play_cards)
+                else
+                    cards_line = "Then play: " .. Engine.format_cards(play_cards)
+                end
+                subline = string.format(
+                    "Without %s: %s (%s)  |  Need: %s",
+                    cr.name,
+                    bp.hand_name,
+                    Engine.format_num(bp.min),
+                    Engine.format_num(res.needed)
+                )
+            end
+        elseif res.action == "DISCARD" and res.best_discard then
+            header_color = G.C.ORANGE
+            headline = string.format(
+                "DISCARD %d -> EV ~%s (%s)",
+                #res.best_discard.discards,
+                Engine.format_num(res.best_discard.avg_ev),
+                res.reason
+            )
+            cards_line = "Discard: " .. Engine.format_cards(res.best_discard.discards)
+            subline = string.format(
+                "Play now: %s (%s)  |  Need: %s",
+                bp.hand_name,
+                Engine.format_num(bp.min),
+                Engine.format_num(res.needed)
+            )
+        elseif res.action == "DIG_PLAY" and res.best_dig then
+            header_color = G.C.PURPLE
+            headline = string.format(
+                "DIG PLAY %d (%s)",
+                #res.best_dig.cards,
+                res.reason
+            )
+            cards_line = "Play junk: " .. Engine.format_cards(res.best_dig.cards)
+            subline = string.format(
+                "Or play %s (%s)  |  Need: %s",
+                bp.hand_name,
+                Engine.format_num(bp.min),
+                Engine.format_num(res.needed)
+            )
+        else
+            header_color = res.beats_blind and G.C.GREEN or G.C.BLUE
+            local score_str = bp.min == bp.max
+                and Engine.format_num(bp.min)
+                or (Engine.format_num(bp.min) .. "-" .. Engine.format_num(bp.max))
+            headline = string.format(
+                "PLAY: %s (%s) - %s",
+                bp.hand_name,
+                score_str,
+                res.reason
+            )
+            cards_line = "Cards: " .. Engine.format_cards(play_cards)
+            if res.best_discard then
+                subline = string.format(
+                    "Alt discard %d (%s): EV ~%s  |  Need: %s",
+                    #res.best_discard.discards,
+                    res.best_discard.label,
+                    Engine.format_num(res.best_discard.avg_ev),
+                    Engine.format_num(res.needed)
+                )
+            else
+                subline = string.format("Need: %s", Engine.format_num(res.needed))
+            end
+        end
+
+        -- Bonus tip line (Joker sort, card order, or non-urgent clutch Tarot option)
+        local tips = {}
+        if cr and res.action ~= "USE_CONSUMABLE" and not cr.is_rng_last_resort then
+            local tstr = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
+            tips[#tips + 1] = string.format(
+                "Tarot option: %s%s -> %s (%s)",
+                cr.name,
+                tstr,
+                Engine.format_num(cr.score.min),
+                cr.beats_blind and "Wins!" or ("+" .. Engine.format_num(cr.gain_ev))
+            )
+        end
+        if res.joker_opt then
+            tips[#tips + 1] = "Sort Jokers: +" .. Engine.format_num(res.joker_opt.gain)
+        end
+        if res.card_opt then
+            tips[#tips + 1] = "Auto card order: +" .. Engine.format_num(res.card_opt.gain)
+        end
+        if #tips > 0 then
+            bonus_line = table.concat(tips, "  |  ")
+        end
+    end
+
+    local btn_nodes = {}
+
+    if res and res.cons_rec then
+        local cr = res.cons_rec
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = cr.urgent and G.C.PURPLE or G.C.BOOSTER,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.55,
+                emboss = 0.04,
+                button = "advisor_prep_consumable",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[4] Prep " .. cr.name, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    if res and res.best_play and res.best_play.cards and #res.best_play.cards > 0 then
+        local play_lbl = res.card_opt and "[1] Best Play +Order" or "[1] Best Play"
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = res.action == "PLAY" and G.C.GREEN or G.C.BLUE,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.45,
+                emboss = 0.04,
+                button = "advisor_select_play",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = play_lbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    if res and res.action == "DIG_PLAY" and res.best_dig then
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.PURPLE,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.55,
+                emboss = 0.04,
+                button = "advisor_select_dig",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[2] Dig Play (" .. #res.best_dig.cards .. ")", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    elseif res and res.best_discard and res.best_discard.discards and #res.best_discard.discards > 0 and res.discards_left > 0 then
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = res.action == "DISCARD" and G.C.RED or G.C.MULT,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.55,
+                emboss = 0.04,
+                button = "advisor_select_discard",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[2] Discard (" .. #res.best_discard.discards .. ")", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    if res and res.joker_opt then
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.ORANGE,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.35,
+                emboss = 0.04,
+                button = "advisor_sort_jokers",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[3] Sort Jokers", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    end
+
+    btn_nodes[#btn_nodes + 1] = {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = G.C.GREY,
+            r = 0.1,
+            padding = 0.07,
+            minw = 0.50,
+            emboss = 0.04,
+            button = "advisor_toggle_collapse",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+
+    local rows = {
+        {
+            n = G.UIT.R,
+            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.06, minw = 5.6 },
+            nodes = {
+                { n = G.UIT.T, config = { text = headline, scale = 0.32, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+
+    if cards_line ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.03 },
+            nodes = {
+                { n = G.UIT.T, config = { text = cards_line, scale = 0.29, colour = G.C.JOKER_GREY } },
+            },
+        }
+    end
+
+    if subline ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.02 },
+            nodes = {
+                { n = G.UIT.T, config = { text = subline, scale = 0.27, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+
+    if bonus_line ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.02 },
+            nodes = {
+                { n = G.UIT.T, config = { text = bonus_line, scale = 0.28, colour = G.C.GOLD } },
+            },
+        }
+    end
+
+    rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.04 },
+        nodes = btn_nodes,
+    }
+
+    return {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.DYN_UI.BOSS_MAIN,
+            r = 0.14,
+            padding = 0.09,
+            emboss = 0.06,
+        },
+        nodes = rows,
+    }
+end
+
+function BALATRO_ADVISOR.render_hud()
+    BALATRO_ADVISOR.hide_hud()
+    local mode = get_active_mode()
+    if not mode or not G.jokers then return end
+
+    local y_off = 0.42
+    if mode == "SHOP" then
+        y_off = 0.12
+    elseif mode == "TAROT_PACK" or mode == "SPECTRAL_PACK" then
+        y_off = 0.06
+    elseif is_pack_mode(mode) then
+        y_off = 0.25
+    end
+    BALATRO_ADVISOR.hud = UIBox {
+        definition = build_hud_definition(),
+        config = {
+            align = "bm",
+            offset = { x = 0, y = y_off },
+            major = G.jokers,
+            bond = "Weak",
+        },
+    }
+end
+
+-- Reorder played cards left-to-right in G.hand.cards when order matters (Hanging Chad / Photograph / Death)
+local function apply_card_order_in_hand(ordered_cards)
+    if not ordered_cards or #ordered_cards < 2 or not G.hand or not G.hand.cards then return end
+    local target_set = {}
+    for _, c in ipairs(ordered_cards) do target_set[c] = true end
+
+    local slots = {}
+    for i, hc in ipairs(G.hand.cards) do
+        if target_set[hc] then slots[#slots + 1] = i end
+    end
+    if #slots ~= #ordered_cards then return end
+
+    for idx, slot in ipairs(slots) do
+        G.hand.cards[slot] = ordered_cards[idx]
+    end
+    G.hand:set_ranks()
+    G.hand:align_cards()
+end
+
+local function highlight_cards(card_list)
+    if not card_list or not G.hand then return end
+    G.hand:unhighlight_all()
+    for _, card in ipairs(card_list) do
+        for _, hc in ipairs(G.hand.cards) do
+            if hc == card then
+                if not hc.highlighted then
+                    G.hand:add_to_highlighted(hc, true)
+                end
+                break
+            end
+        end
+    end
+    play_sound("cardSlide1")
+    G.hand:parse_highlighted()
+end
+
+local function focus_card_in_area(card, area)
+    if not card or not area or not area.cards then return end
+    for _, c in ipairs(area.cards) do
+        if c == card then
+            area:unhighlight_all()
+            area:add_to_highlighted(c, false)
+            if c.juice_up then c:juice_up(0.25, 0.25) end
+            return
+        end
+    end
+end
+
+-- Hand-mode callbacks
+G.FUNCS.advisor_select_play = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.best_play or not res.best_play.cards or not G.hand then return end
+    if res.best_play.ordered_cards then
+        apply_card_order_in_hand(res.best_play.ordered_cards)
+        highlight_cards(res.best_play.ordered_cards)
+    else
+        highlight_cards(res.best_play.cards)
+    end
+end
+
+G.FUNCS.advisor_select_discard = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.best_discard or not res.best_discard.discards or not G.hand then return end
+    highlight_cards(res.best_discard.discards)
+end
+
+G.FUNCS.advisor_select_dig = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.best_dig or not res.best_dig.cards or not G.hand then return end
+    highlight_cards(res.best_dig.cards)
+end
+
+-- Prep consumable: highlights target hand cards (auto-ordering LEFT=victim, RIGHT=source for Death!)
+-- AND selects the consumable in G.consumeables so Balatro's native USE button pops out!
+G.FUNCS.advisor_prep_consumable = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.cons_rec or not res.cons_rec.consumable then return end
+    local cr = res.cons_rec
+    if cr.targets and #cr.targets > 0 and G.hand then
+        if cr.is_death and #cr.targets == 2 then
+            apply_card_order_in_hand(cr.targets)
+        end
+        highlight_cards(cr.targets)
+    end
+    if G.consumeables then
+        focus_card_in_area(cr.consumable, G.consumeables)
+    end
+end
+
+-- Shop/Pack-mode callbacks
+G.FUNCS.advisor_focus_buy = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.buy_card then return end
+    local area = res.buy_area or (res.is_pack and G.pack_cards or G.shop_jokers)
+    focus_card_in_area(res.buy_card, area)
+end
+
+-- Prep pack pick: highlights target hand cards (auto-ordering LEFT=victim, RIGHT=source for Death!)
+-- AND focuses the pack card in G.pack_cards so Balatro's native USE/SELECT button pops out!
+G.FUNCS.advisor_prep_pack_pick = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.pick_card then return end
+    if res.targets and #res.targets > 0 and G.hand then
+        if res.is_death and #res.targets == 2 then
+            apply_card_order_in_hand(res.targets)
+        end
+        highlight_cards(res.targets)
+    end
+    if G.pack_cards then
+        focus_card_in_area(res.pick_card, G.pack_cards)
+    end
+end
+
+G.FUNCS.advisor_focus_sell = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.sell_card or not G.jokers then return end
+    focus_card_in_area(res.sell_card, G.jokers)
+end
+
+G.FUNCS.advisor_sort_jokers = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.joker_opt or not res.joker_opt.order or not G.jokers then return end
+    if #res.joker_opt.order ~= #G.jokers.cards then return end
+
+    local present = {}
+    for _, j in ipairs(G.jokers.cards) do present[j] = true end
+    for _, j in ipairs(res.joker_opt.order) do
+        if not present[j] then return end
+    end
+
+    for i, j in ipairs(res.joker_opt.order) do
+        G.jokers.cards[i] = j
+    end
+    G.jokers:set_ranks()
+    G.jokers:align_cards()
+    play_sound("cardSlide1")
+
+    if DV and DV.PRE and DV.PRE.add_update_event then
+        DV.PRE.add_update_event("immediate")
+    end
+    BALATRO_ADVISOR.last_sig = nil
+end
+
+G.FUNCS.advisor_toggle_collapse = function(e)
+    BALATRO_ADVISOR.collapsed = not BALATRO_ADVISOR.collapsed
+    BALATRO_ADVISOR.render_hud()
+end
+
+-- Keyboard shortcuts: [1] Play/Buy, [2] Discard/Dig/Sell, [3] Sort Jokers, [4] Prep Tarot/Planet, [H] Hide/Show
+local orig_key_press = Controller.key_press_update
+function Controller:key_press_update(key, dt)
+    orig_key_press(self, key, dt)
+    if self.text_input_hook or G.OVERLAY_MENU or G.ACTIVE_MOD_UI then return end
+    local mode = get_active_mode()
+    if not mode then return end
+
+    if key == "h" then
+        G.FUNCS.advisor_toggle_collapse()
+        return
+    end
+    if key == "3" then
+        G.FUNCS.advisor_sort_jokers()
+        return
+    end
+
+    local res = BALATRO_ADVISOR.result
+    if mode == "HAND" then
+        if key == "1" then
+            G.FUNCS.advisor_select_play()
+        elseif key == "2" then
+            if res and res.action == "DIG_PLAY" and res.best_dig then
+                G.FUNCS.advisor_select_dig()
+            elseif res and res.best_discard and res.discards_left > 0 then
+                G.FUNCS.advisor_select_discard()
+            end
+        elseif key == "4" and res and res.cons_rec then
+            G.FUNCS.advisor_prep_consumable()
+        end
+    elseif mode == "SHOP" or mode == "BUFFOON_PACK" then
+        if key == "1" and res and res.buy_card then
+            G.FUNCS.advisor_focus_buy()
+        elseif key == "2" and res and res.sell_card then
+            G.FUNCS.advisor_focus_sell()
+        end
+    else
+        -- Arcana / Celestial / Spectral / Standard packs
+        if key == "1" and res and res.action == "PICK" and res.pick_card then
+            G.FUNCS.advisor_prep_pack_pick()
+        end
+    end
+end
+
+-- Cooperative async coroutine driver in Game:update (<2.5ms/frame budget, 10Hz state polling)
+local orig_game_update = Game.update
+function Game:update(dt)
+    orig_game_update(self, dt)
+
+    local mode = get_active_mode()
+    if not mode then
+        if BALATRO_ADVISOR.hud then
+            BALATRO_ADVISOR.hide_hud()
+        end
+        BALATRO_ADVISOR.mode = nil
+        BALATRO_ADVISOR.last_sig = nil
+        BALATRO_ADVISOR.co = nil
+        BALATRO_ADVISOR.co_sig = nil
+        BALATRO_ADVISOR.delay_timer = 0
+        BALATRO_ADVISOR.sig_poll_timer = 0
+        return
+    end
+
+    -- Poll state signature at 10Hz instead of every frame
+    BALATRO_ADVISOR.sig_poll_timer = BALATRO_ADVISOR.sig_poll_timer - (dt or 0.016)
+    if BALATRO_ADVISOR.sig_poll_timer <= 0 or BALATRO_ADVISOR.mode ~= mode then
+        BALATRO_ADVISOR.sig_poll_timer = 0.10
+        local sig = compute_state_signature(mode)
+        if sig and sig ~= BALATRO_ADVISOR.last_sig then
+            BALATRO_ADVISOR.mode = mode
+            BALATRO_ADVISOR.last_sig = sig
+            BALATRO_ADVISOR.co = nil
+            BALATRO_ADVISOR.co_sig = sig
+            BALATRO_ADVISOR.delay_timer = (mode == "HAND") and 0.10 or 0.20
+        end
+    end
+
+    if BALATRO_ADVISOR.delay_timer > 0 then
+        BALATRO_ADVISOR.delay_timer = BALATRO_ADVISOR.delay_timer - (dt or 0.016)
+        if BALATRO_ADVISOR.delay_timer <= 0 and BALATRO_ADVISOR.co_sig then
+            local run_mode = BALATRO_ADVISOR.mode
+            BALATRO_ADVISOR.co_frames = 0
+            BALATRO_ADVISOR.co_work_ms = 0
+            BALATRO_ADVISOR.co = coroutine.create(function()
+                if run_mode == "HAND" then
+                    local res = Engine.analyze()
+                    if res and not res.beats_blind and res.best_play
+                        and G.consumeables and G.consumeables.cards and #G.consumeables.cards > 0 then
+                        local eval_jokers = (res.joker_opt and res.joker_opt.order) or (G.jokers and G.jokers.cards) or {}
+                        local cr = ConsumableAdvisor.analyze(
+                            Engine,
+                            G.hand.cards,
+                            eval_jokers,
+                            res.best_play,
+                            res.needed,
+                            res.hands_left,
+                            res.discards_left
+                        )
+                        if cr then
+                            res.cons_rec = cr
+                            if cr.urgent then
+                                res.action = "USE_CONSUMABLE"
+                            end
+                        end
+                    end
+                    return res
+                elseif run_mode == "SHOP" or run_mode == "BUFFOON_PACK" then
+                    return ShopAdvisor.analyze(Engine, run_mode, PackAdvisor)
+                else
+                    return PackAdvisor.analyze(Engine, run_mode)
+                end
+            end)
+        end
+        return
+    end
+
+    if BALATRO_ADVISOR.co then
+        Engine.reset_frame_budget()
+        local t0 = love and love.timer and love.timer.getTime() or 0
+        local ok, res = coroutine.resume(BALATRO_ADVISOR.co)
+        local t1 = love and love.timer and love.timer.getTime() or 0
+        BALATRO_ADVISOR.co_frames = (BALATRO_ADVISOR.co_frames or 0) + 1
+        BALATRO_ADVISOR.co_work_ms = (BALATRO_ADVISOR.co_work_ms or 0) + (t1 - t0) * 1000
+
+        if not ok then
+            BALATRO_ADVISOR.co = nil
+            BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
+            sendErrorMessage("BalatroAdvisor v2.4 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            BALATRO_ADVISOR.render_hud()
+        elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
+            BALATRO_ADVISOR.co = nil
+            BALATRO_ADVISOR.result = res
+            if res then
+                BALATRO_ADVISOR.render_hud()
+            else
+                BALATRO_ADVISOR.hide_hud()
+            end
+            sendInfoMessage(string.format(
+                "Advisor %s ready in %.1fms work (%d frames)",
+                tostring(BALATRO_ADVISOR.mode),
+                BALATRO_ADVISOR.co_work_ms or 0,
+                BALATRO_ADVISOR.co_frames or 0
+            ), "BalatroAdvisor")
+        end
+    end
+end
+
+sendInfoMessage("Balatro Advisor v2.4 loaded (Hand + Consumables + Shop + All Packs)!", "BalatroAdvisor")
