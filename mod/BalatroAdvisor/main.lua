@@ -609,7 +609,7 @@ local function build_hud_definition()
             subline = string.format(
                 "Play now: %s (%s)  |  Need: %s",
                 bp.hand_name,
-                Engine.format_num(bp.min),
+                bp.has_face_down and ("~" .. Engine.format_num(bp.ev)) or Engine.format_num(bp.min),
                 Engine.format_num(res.needed)
             )
         elseif res.action == "DIG_PLAY" and res.best_dig then
@@ -623,14 +623,19 @@ local function build_hud_definition()
             subline = string.format(
                 "Or play %s (%s)  |  Need: %s",
                 bp.hand_name,
-                Engine.format_num(bp.min),
+                bp.has_face_down and ("~" .. Engine.format_num(bp.ev)) or Engine.format_num(bp.min),
                 Engine.format_num(res.needed)
             )
         else
             header_color = res.beats_blind and G.C.GREEN or G.C.BLUE
-            local score_str = bp.min == bp.max
-                and Engine.format_num(bp.min)
-                or (Engine.format_num(bp.min) .. "-" .. Engine.format_num(bp.max))
+            local score_str
+            if bp.has_face_down then
+                score_str = "~" .. Engine.format_num(bp.ev)
+            elseif bp.min == bp.max then
+                score_str = Engine.format_num(bp.min)
+            else
+                score_str = Engine.format_num(bp.min) .. "-" .. Engine.format_num(bp.max)
+            end
             headline = string.format(
                 "PLAY: %s (%s) - %s",
                 bp.hand_name,
@@ -1168,4 +1173,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v2.4 loaded (Hand + Consumables + Shop + All Packs)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v2.5 loaded (Hand + Face-Down Fair Engine + Consumables + Shop + All Packs)!", "BalatroAdvisor")

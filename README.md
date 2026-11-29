@@ -112,7 +112,7 @@ patches/
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v2.4 loaded (Hand + Consumables + Shop + All Packs)!
+  Balatro Advisor v2.5 loaded (Hand + Face-Down Fair Engine + Consumables + Shop + All Packs)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

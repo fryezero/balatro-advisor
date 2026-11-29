@@ -61,10 +61,16 @@ end
 
 function Engine.format_cards(cards)
     if not cards or #cards == 0 then return "" end
+    local hand_pos = nil
     local out = {}
     for _, c in ipairs(cards) do
         if c.facing == "back" then
-            out[#out + 1] = "??"
+            if not hand_pos and G and G.hand and G.hand.cards then
+                hand_pos = {}
+                for i, hc in ipairs(G.hand.cards) do hand_pos[hc] = i end
+            end
+            local idx = hand_pos and hand_pos[c]
+            out[#out + 1] = idx and ("#" .. tostring(idx) .. "(?)") or "??"
         elseif c.ability and c.ability.effect == "Stone Card" then
             out[#out + 1] = "Stn"
         elseif c.base then
@@ -310,9 +316,18 @@ function Engine.simulate(played_cards, all_hand_cards, jokers_order, custom_orde
     }
 end
 
-local function card_hold_value(card, jinfo)
+local function card_hold_value(card, jinfo, allow_peek)
     local v = 0
-    if not card or card.debuff then return -5 end
+    if not card then return -5 end
+    if card.facing == "back" and not allow_peek then
+        local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+        if bname == "The Mark" and not (jinfo and jinfo.has_pareidolia) then
+            if jinfo and jinfo.ride_the_bus_mult >= 4 then return -20 end
+            return 6
+        end
+        return 3
+    end
+    if card.debuff then return -5 end
     local eff = card.ability and card.ability.effect
     if eff == "Steel Card" then v = v + 35 end
     if eff == "Gold Card" then v = v + 14 end
@@ -445,11 +460,13 @@ local function is_better_play(cand, best, cand_cards, best_cards, hand_cards, ji
 end
 
 -- Smart candidate poker hand generator (produces ~10-24 high-value candidates, or <= 6 in `ultra_fast` mode!)
--- Replaces 218-subset brute force with 10-30x speedup while preserving Glass/Non-Glass, Square, Psychic, Splash, Bus, Obelisk options!
-function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, ultra_fast)
+-- When `allow_face_down` is true (Monte Carlo draws from G.deck / Shop benchmark samples from G.playing_cards),
+-- all cards in `hand_cards` are treated as face-up. When false (live G.hand), never peeks at hidden cards,
+-- and adds fair face-down play candidates when face-down cards are present (The Mark / The House / The Wheel / The Fish).
+function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, ultra_fast, allow_face_down)
     local candidates = {}
     local seen = {}
-    local limit_cands = ultra_fast and 6 or 24
+    local limit_cands = ultra_fast and 6 or 28
 
     local function add_cand(cards)
         if #candidates >= limit_cands then return end
@@ -482,10 +499,11 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
     local by_suit = { Spades = {}, Hearts = {}, Clubs = {}, Diamonds = {} }
     local stones = {}
     local visible = {}
+    local face_downs = {}
     local has_glass = false
 
     for _, c in ipairs(hand_cards) do
-        if c.facing ~= "back" then
+        if allow_face_down or c.facing ~= "back" then
             visible[#visible + 1] = c
             local eff = c.ability and c.ability.effect
             if eff == "Glass Card" then has_glass = true end
@@ -509,6 +527,8 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
                     table.insert(by_suit[c.base.suit], c)
                 end
             end
+        else
+            face_downs[#face_downs + 1] = c
         end
     end
 
@@ -775,11 +795,221 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
         add_cand(st)
     end
 
+    -- 7. Fair face-down play candidates (The Mark / The House / The Wheel / The Fish — ZERO peeking!)
+    if not allow_face_down and #face_downs > 0 then
+        -- 7a. Play up to max_select face-down cards (e.g., 4 guaranteed Face Cards on The Mark, or 5 blind cards on The House!)
+        if #face_downs >= 2 or #visible == 0 then
+            local take = {}
+            for i = 1, math.min(max_select, #face_downs) do take[i] = face_downs[i] end
+            add_cand(take)
+            if need_4_pad and #face_downs >= 4 and #take ~= 4 then
+                add_cand({ face_downs[1], face_downs[2], face_downs[3], face_downs[4] })
+            end
+        end
+        -- 7b. Face-down cards + strongest visible card(s) (padded to 4 for Square or up to max_select)
+        if #visible >= 1 and #face_downs < max_select then
+            local mix = {}
+            for _, fd in ipairs(face_downs) do mix[#mix + 1] = fd end
+            for _, vc in ipairs(sorted_all) do
+                if #mix < max_select then mix[#mix + 1] = vc end
+            end
+            add_cand(mix)
+            if need_4_pad and #mix > 4 then
+                add_cand({ mix[1], mix[2], mix[3], mix[4] })
+            end
+        end
+        -- 7c. Top visible pair/trips + remaining face-down cards (Full House / Two Pair chance!)
+        if #groups >= 1 and #groups[1].cards >= 2 and #face_downs >= 1 then
+            local mix = {}
+            for _, vc in ipairs(groups[1].cards) do
+                if #mix < max_select then mix[#mix + 1] = vc end
+            end
+            for _, fd in ipairs(face_downs) do
+                if #mix < max_select then mix[#mix + 1] = fd end
+            end
+            add_cand(mix)
+        end
+        -- 7d. If all cards are face-down (The House Turn 1), also allow a 1-card probe
+        if #visible == 0 and #face_downs >= 1 then
+            add_cand({ face_downs[1] })
+        end
+    end
+
     return candidates
 end
 
+-- Build 100% FAIR unseen card pools for face-down cards in G.hand (NEVER peeks at actual hidden card identity!)
+-- Uses only public info: remaining unseen cards (G.deck + face-down hand), Boss Blind rule (The Mark = face cards),
+-- and neighbor rank bounds if visible cards are sorted descending by rank (Balatro's default Rank sort).
+local function build_fair_unseen_pools(hand_cards, jinfo)
+    local unseen_all = {}
+    local seen_obj = {}
+    if G and G.deck and G.deck.cards then
+        for _, c in ipairs(G.deck.cards) do
+            if not seen_obj[c] then seen_obj[c] = true; unseen_all[#unseen_all + 1] = c end
+        end
+    end
+    local face_downs = {}
+    for _, c in ipairs(hand_cards or {}) do
+        if c.facing == "back" then
+            face_downs[#face_downs + 1] = c
+            if not seen_obj[c] then seen_obj[c] = true; unseen_all[#unseen_all + 1] = c end
+        end
+    end
+
+    local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+    local is_mark = (bname == "The Mark") and not (jinfo and jinfo.has_pareidolia)
+
+    local unseen_faces = {}
+    if is_mark then
+        for _, c in ipairs(unseen_all) do
+            if c.base and not (c.ability and c.ability.effect == "Stone Card")
+                and (c.base.id == 11 or c.base.id == 12 or c.base.id == 13) then
+                unseen_faces[#unseen_faces + 1] = c
+            end
+        end
+    end
+
+    -- Check if visible cards in hand_cards are sorted non-increasing by rank (Balatro's default Rank sort)
+    local rank_sorted = true
+    local prev_r = 99
+    local vis_n = 0
+    for _, c in ipairs(hand_cards or {}) do
+        if c.facing ~= "back" and c.base and not (c.ability and c.ability.effect == "Stone Card") then
+            vis_n = vis_n + 1
+            if c.base.id > prev_r then rank_sorted = false; break end
+            prev_r = c.base.id
+        end
+    end
+    if vis_n < 2 then rank_sorted = false end
+
+    local by_card = {}
+    for idx, c in ipairs(hand_cards or {}) do
+        if c.facing == "back" then
+            local base_pool = (is_mark and #unseen_faces > 0) and unseen_faces or unseen_all
+            if rank_sorted then
+                local max_r, min_r = 14, 2
+                for j = idx - 1, 1, -1 do
+                    local lc = hand_cards[j]
+                    if lc.facing ~= "back" and lc.base and not (lc.ability and lc.ability.effect == "Stone Card") then
+                        max_r = lc.base.id; break
+                    end
+                end
+                for j = idx + 1, #hand_cards do
+                    local rc = hand_cards[j]
+                    if rc.facing ~= "back" and rc.base and not (rc.ability and rc.ability.effect == "Stone Card") then
+                        min_r = rc.base.id; break
+                    end
+                end
+                local filtered = {}
+                for _, uc in ipairs(base_pool) do
+                    if uc.base and uc.base.id >= min_r and uc.base.id <= max_r then
+                        filtered[#filtered + 1] = uc
+                    end
+                end
+                by_card[c] = (#filtered >= #face_downs) and filtered or base_pool
+            else
+                by_card[c] = base_pool
+            end
+        end
+    end
+
+    return {
+        unseen_all = unseen_all,
+        unseen_faces = unseen_faces,
+        by_card = by_card,
+        is_mark = is_mark,
+        blind_name = bname,
+    }
+end
+
+-- Sample one fair random card assignment (without replacement) for a set of face-down cards
+local function sample_fair_hidden_map(target_fds, pools, used_map)
+    local assign = {}
+    local used = used_map or {}
+    for _, fd in ipairs(target_fds) do
+        local plist = (pools and pools.by_card and pools.by_card[fd]) or (pools and pools.unseen_all) or {}
+        local picked = nil
+        local n = #plist
+        if n > 0 then
+            for _ = 1, 12 do
+                local cand = plist[math.random(1, n)]
+                if not used[cand] then picked = cand; break end
+            end
+            if not picked then
+                for _, cand in ipairs(plist) do
+                    if not used[cand] then picked = cand; break end
+                end
+            end
+        end
+        if not picked and pools and pools.unseen_all then
+            for _, cand in ipairs(pools.unseen_all) do
+                if not used[cand] then picked = cand; break end
+            end
+        end
+        if picked then
+            used[picked] = true
+            assign[fd] = picked
+        else
+            assign[fd] = fd
+        end
+    end
+    return assign, used
+end
+
+-- Fairly evaluate a play candidate that contains 1+ face-down cards via Monte Carlo over unseen pools (ZERO peeking!)
+local function simulate_fair_play_with_hidden(cand_cards, hand_cards, jokers_order, pools, discards_left_override, neutral_blind)
+    local all_fds = {}
+    for _, c in ipairs(hand_cards) do
+        if c.facing == "back" then all_fds[#all_fds + 1] = c end
+    end
+
+    local SAMPLES = 8
+    local sum_ev, sum_dollars = 0, 0
+    local min_s, max_s = math.huge, 0
+    local hand_counts = {}
+    local best_hname, best_hcnt = "High Card", 0
+    local ok_n = 0
+
+    for _ = 1, SAMPLES do
+        local assign = sample_fair_hidden_map(all_fds, pools)
+        local sim_played, sim_hand = {}, {}
+        for i, c in ipairs(cand_cards) do sim_played[i] = assign[c] or c end
+        for i, c in ipairs(hand_cards) do sim_hand[i] = assign[c] or c end
+
+        local r = Engine.simulate(sim_played, sim_hand, jokers_order, false, discards_left_override, neutral_blind)
+        if r then
+            ok_n = ok_n + 1
+            sum_ev = sum_ev + r.ev
+            sum_dollars = sum_dollars + (r.dollars or 0)
+            if r.min < min_s then min_s = r.min end
+            if r.max > max_s then max_s = r.max end
+            local hn = r.hand_name or "High Card"
+            hand_counts[hn] = (hand_counts[hn] or 0) + 1
+            if hand_counts[hn] > best_hcnt then best_hcnt = hand_counts[hn]; best_hname = hn end
+        end
+    end
+
+    if ok_n == 0 then return nil end
+    local avg_ev = sum_ev / ok_n
+    return {
+        min = min_s,
+        exact = avg_ev,
+        max = max_s,
+        ev = avg_ev,
+        dollars = sum_dollars / ok_n,
+        hand_name = "~" .. best_hname,
+        has_face_down = true,
+        scoring_count = #cand_cards,
+        glass_scored = 0,
+        face_scored = pools.is_mark and #cand_cards or 0,
+        enhanced_scored = 0,
+        twos_scored = 0,
+    }
+end
+
 -- Find the best playable hand (fast, smart, zero-stutter!)
-function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, needed, hands_left, discards_left_override, neutral_blind)
+function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, needed, hands_left, discards_left_override, neutral_blind, allow_face_down)
     if not hand_cards or #hand_cards == 0 then return nil end
 
     jinfo = jinfo or Engine.get_joker_info(jokers_order)
@@ -791,19 +1021,38 @@ function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, need
 
     local forced = {}
     local face_down_count = 0
+    local visible_only_hand = {}
     for _, c in ipairs(hand_cards) do
-        if c.facing == "back" then
-            face_down_count = face_down_count + 1
-        elseif c.ability and c.ability.forced_selection then
+        if c.ability and c.ability.forced_selection then
             forced[#forced + 1] = c
+        end
+        if not allow_face_down and c.facing == "back" then
+            face_down_count = face_down_count + 1
+        else
+            visible_only_hand[#visible_only_hand + 1] = c
         end
     end
 
-    local candidates = Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, ultra_fast)
+    local candidates = Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, ultra_fast, allow_face_down)
+    local pools = (not allow_face_down and face_down_count > 0) and build_fair_unseen_pools(hand_cards, jinfo) or nil
     local best_res, best_cards = nil, nil
 
     for _, cand_cards in ipairs(candidates) do
-        local res = Engine.simulate(cand_cards, hand_cards, jokers_order, false, discards_left_override, neutral_blind)
+        local res
+        if pools then
+            local cand_has_fd = false
+            for _, c in ipairs(cand_cards) do
+                if c.facing == "back" then cand_has_fd = true; break end
+            end
+            if cand_has_fd then
+                res = simulate_fair_play_with_hidden(cand_cards, hand_cards, jokers_order, pools, discards_left_override, neutral_blind)
+            else
+                -- Pure visible play: pass visible_only_hand so we don't peek at hidden held Steel/Baron cards
+                res = Engine.simulate(cand_cards, visible_only_hand, jokers_order, false, discards_left_override, neutral_blind)
+            end
+        else
+            res = Engine.simulate(cand_cards, hand_cards, jokers_order, false, discards_left_override, neutral_blind)
+        end
         if res and is_better_play(res, best_res, cand_cards, best_cards, hand_cards, jinfo, needed, hands_left) then
             best_res = res
             best_cards = cand_cards
@@ -1100,6 +1349,7 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
     end
 
     -- 4. Top discard-triggered Joker candidate
+    local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
     if for_discard and jinfo then
         local du = (G.GAME and G.GAME.current_round and G.GAME.current_round.discards_used) or 0
         if jinfo.has_mail and G.GAME and G.GAME.current_round and G.GAME.current_round.mail_card then
@@ -1113,13 +1363,40 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
             add_discard_list(groups[1].cards, "Burnt Joker lvl-up", 0.35)
         elseif jinfo.has_faceless then
             local faces = {}
-            for _, c in ipairs(hand_cards) do if is_face_card(c, jinfo) then faces[#faces + 1] = c end end
+            for _, c in ipairs(hand_cards) do
+                if (c.facing ~= "back" and is_face_card(c, jinfo)) or (c.facing == "back" and bname == "The Mark") then
+                    faces[#faces + 1] = c
+                end
+            end
             if #faces >= 3 then add_discard_list(faces, "Faceless (+$5)", 0.18) end
         elseif jinfo.has_trading and du == 0 then
             local low = {}
             for i, c in ipairs(hand_cards) do low[i] = c end
             table.sort(low, function(a, b) return card_hold_value(a, jinfo) < card_hold_value(b, jinfo) end)
             if #low >= 1 then add_discard_list({ low[1] }, "Trading Card (+$3)", 0.18) end
+        end
+    end
+
+    -- 4b. Face-down card specific discard candidates (The House / The Mark / The Wheel / The Fish)
+    local face_downs = {}
+    local visible_cards = {}
+    for _, c in ipairs(hand_cards) do
+        if c.facing == "back" then face_downs[#face_downs + 1] = c
+        else visible_cards[#visible_cards + 1] = c end
+    end
+    if #face_downs > 0 then
+        -- Discard face-down cards to flip fresh face-up cards (huge info gain on The House / The Fish / The Wheel!)
+        local fd_disc = {}
+        for i = 1, math.min(max_discard, #face_downs) do fd_disc[i] = face_downs[i] end
+        local flips_face_up = (bname == "The House" or bname == "The Fish" or bname == "The Wheel")
+        local info_bonus = (for_discard and flips_face_up) and math.min(0.45, 0.10 * #fd_disc) or 0
+        add_discard_list(fd_disc, "Flip " .. #fd_disc .. " face-down", info_bonus)
+
+        -- Keep face-down cards & discard junk visible cards (huge on The Mark where face-down = guaranteed K/Q/J!)
+        if #face_downs >= 2 and #visible_cards >= 1 then
+            local keep_fd = {}
+            for _, fd in ipairs(face_downs) do keep_fd[fd] = true end
+            add_keep_set(keep_fd, bname == "The Mark" and "Keep face cards, dig" or "Keep hidden, dig")
         end
     end
 
@@ -1137,7 +1414,7 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
     return candidates
 end
 
--- Lean Monte Carlo Discard Evaluator (<= 5 candidates x 6 draws x <= 6 plays = fast & accurate!)
+-- Lean Monte Carlo Discard Evaluator (properly evaluates drawn G.deck cards + fair hidden-card sampling!)
 function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, needed, hands_left, discards_left)
     if not G.deck or not G.deck.cards or #G.deck.cards == 0 then return nil end
     local deck = G.deck.cards
@@ -1148,12 +1425,20 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
     local candidates = generate_discard_candidates(hand_cards, max_discard, jinfo, true)
     if #candidates == 0 then return nil end
 
+    local has_hand_fd = false
+    for _, c in ipairs(hand_cards) do
+        if c.facing == "back" then has_hand_fd = true; break end
+    end
+    local pools = has_hand_fd and build_fair_unseen_pools(hand_cards, jinfo) or nil
+
     local next_discards_left = math.max(0, (discards_left or 1) - 1)
     local is_fatal_hand = (hands_left <= 1 and best_play and best_play.max < needed)
     local SAMPLES = is_fatal_hand and 20 or 12
     local best_disc = nil
+    local draw_source = (pools and #pools.unseen_all > 0) and pools.unseen_all or deck
     local pool = {}
-    for i = 1, deck_n do pool[i] = deck[i] end
+    for i = 1, #draw_source do pool[i] = draw_source[i] end
+    local pool_n = #pool
 
     local castle_suit = G.GAME and G.GAME.current_round and G.GAME.current_round.castle_card and G.GAME.current_round.castle_card.suit
     local mail_id = G.GAME and G.GAME.current_round and G.GAME.current_round.mail_card and G.GAME.current_round.mail_card.id
@@ -1164,21 +1449,45 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
         local purple_count, hit_road_jacks, castle_matches, mail_matches = 0, 0, 0, 0
 
         for _, dc in ipairs(cand.discards) do
-            if dc.seal == "Purple" then purple_count = purple_count + 1 end
-            if jinfo.has_hit_the_road and dc.base and dc.base.id == 11 then hit_road_jacks = hit_road_jacks + 1 end
-            if jinfo.has_castle and castle_suit and dc.base and dc.base.suit == castle_suit then castle_matches = castle_matches + 1 end
-            if jinfo.has_mail and mail_id and dc.base and dc.base.id == mail_id then mail_matches = mail_matches + 1 end
+            if dc.facing ~= "back" then
+                if dc.seal == "Purple" then purple_count = purple_count + 1 end
+                if jinfo.has_hit_the_road and dc.base and dc.base.id == 11 then hit_road_jacks = hit_road_jacks + 1 end
+                if jinfo.has_castle and castle_suit and dc.base and dc.base.suit == castle_suit then castle_matches = castle_matches + 1 end
+                if jinfo.has_mail and mail_id and dc.base and dc.base.id == mail_id then mail_matches = mail_matches + 1 end
+            end
+        end
+
+        local kept_fds = {}
+        if has_hand_fd then
+            for _, kc in ipairs(cand.keeps) do
+                if kc.facing == "back" then kept_fds[#kept_fds + 1] = kc end
+            end
         end
 
         for _ = 1, SAMPLES do
             local sim_hand = {}
-            for i, kc in ipairs(cand.keeps) do sim_hand[i] = kc end
-            for j = 1, k do
-                local r = math.random(j, deck_n)
-                pool[j], pool[r] = pool[r], pool[j]
-                sim_hand[#sim_hand + 1] = pool[j]
+            local used = {}
+            local assign = (#kept_fds > 0 and pools) and sample_fair_hidden_map(kept_fds, pools, used) or nil
+            for i, kc in ipairs(cand.keeps) do
+                sim_hand[i] = (assign and assign[kc]) or kc
             end
-            local sim_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, needed, hands_left, next_discards_left)
+
+            local drawn = 0
+            local idx = 1
+            while drawn < k and idx <= pool_n do
+                local r = math.random(idx, pool_n)
+                pool[idx], pool[r] = pool[r], pool[idx]
+                local picked = pool[idx]
+                idx = idx + 1
+                if not used[picked] then
+                    used[picked] = true
+                    sim_hand[#sim_hand + 1] = picked
+                    drawn = drawn + 1
+                end
+            end
+
+            -- Pass allow_face_down = true because drawn G.deck cards have facing=="back" in memory while in deck!
+            local sim_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, needed, hands_left, next_discards_left, false, true)
             local score = sim_res and sim_res.ev or 0
             local min_score = sim_res and sim_res.min or 0
             local max_score = sim_res and sim_res.max or score
@@ -1226,7 +1535,7 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
     return best_disc
 end
 
--- Lean Play-as-Discard ("DIG PLAY") evaluator (top 2 candidates x 4 samples)
+-- Lean Play-as-Discard ("DIG PLAY") evaluator (properly evaluates drawn G.deck cards!)
 function Engine.evaluate_dig_play(hand_cards, best_play, jokers_order, jinfo, needed, hands_left)
     if hands_left < 2 then return nil end
     if not G.deck or not G.deck.cards or #G.deck.cards == 0 then return nil end
@@ -1241,28 +1550,56 @@ function Engine.evaluate_dig_play(hand_cards, best_play, jokers_order, jinfo, ne
     local candidates = generate_discard_candidates(hand_cards, max_select, jinfo, false)
     if #candidates == 0 then return nil end
 
-    local SAMPLES = 8
+    local has_hand_fd = false
+    for _, c in ipairs(hand_cards) do
+        if c.facing == "back" then has_hand_fd = true; break end
+    end
+    local pools = has_hand_fd and build_fair_unseen_pools(hand_cards, jinfo) or nil
+    local draw_source = (pools and #pools.unseen_all > 0) and pools.unseen_all or deck
     local pool = {}
-    for i = 1, deck_n do pool[i] = deck[i] end
+    for i = 1, #draw_source do pool[i] = draw_source[i] end
+    local pool_n = #pool
 
+    local SAMPLES = 8
     local best_dig = nil
     for idx = 1, math.min(#candidates, 2) do
         local cand = candidates[idx]
         if #cand.discards >= 3 then
-            local junk_res = Engine.simulate(cand.discards, hand_cards, jokers_order, false)
+            local cand_has_fd = false
+            for _, c in ipairs(cand.discards) do if c.facing == "back" then cand_has_fd = true; break end end
+            local junk_res = (cand_has_fd and pools)
+                and simulate_fair_play_with_hidden(cand.discards, hand_cards, jokers_order, pools, nil, false)
+                or Engine.simulate(cand.discards, hand_cards, jokers_order, false)
             if junk_res and scaling_reset_penalty(junk_res, jinfo, needed, hands_left) == 0 then
                 local k = math.min(#cand.discards, deck_n)
                 local rem_needed = math.max(0, needed - junk_res.min)
                 local total_next_ev, wins = 0, 0
+                local kept_fds = {}
+                if has_hand_fd then
+                    for _, kc in ipairs(cand.keeps) do
+                        if kc.facing == "back" then kept_fds[#kept_fds + 1] = kc end
+                    end
+                end
                 for _ = 1, SAMPLES do
                     local sim_hand = {}
-                    for i, kc in ipairs(cand.keeps) do sim_hand[i] = kc end
-                    for j = 1, k do
-                        local r = math.random(j, deck_n)
-                        pool[j], pool[r] = pool[r], pool[j]
-                        sim_hand[#sim_hand + 1] = pool[j]
+                    local used = {}
+                    local assign = (#kept_fds > 0 and pools) and sample_fair_hidden_map(kept_fds, pools, used) or nil
+                    for i, kc in ipairs(cand.keeps) do
+                        sim_hand[i] = (assign and assign[kc]) or kc
                     end
-                    local next_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, rem_needed, hands_left - 1)
+                    local drawn, p_idx = 0, 1
+                    while drawn < k and p_idx <= pool_n do
+                        local r = math.random(p_idx, pool_n)
+                        pool[p_idx], pool[r] = pool[r], pool[p_idx]
+                        local picked = pool[p_idx]
+                        p_idx = p_idx + 1
+                        if not used[picked] then
+                            used[picked] = true
+                            sim_hand[#sim_hand + 1] = picked
+                            drawn = drawn + 1
+                        end
+                    end
+                    local next_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, rem_needed, hands_left - 1, nil, false, true)
                     total_next_ev = total_next_ev + (next_res and next_res.ev or 0)
                     if next_res and next_res.min >= rem_needed then wins = wins + 1 end
                 end
@@ -1300,31 +1637,37 @@ function Engine.analyze()
     local discards_left = (G.GAME and G.GAME.current_round and G.GAME.current_round.discards_left) or 0
     local discards_used = (G.GAME and G.GAME.current_round and G.GAME.current_round.discards_used) or 0
 
-    -- 1. Best play with current Joker order (~12-22 DV.SIM calls)
+    -- 1. Best play with current Joker order (~12-28 DV.SIM calls)
     local best_play = Engine.find_best_play(hand_cards, current_jokers, false, jinfo, needed, hands_left)
     if not best_play then return nil end
 
-    -- 2. Optimize Joker order (~6-12 DV.SIM calls)
-    local joker_opt = Engine.optimize_jokers(best_play.cards, hand_cards, current_jokers)
+    -- 2. Optimize Joker order (skip peeking if best_play contains face-down cards)
+    local joker_opt = nil
     local eval_jokers = current_jokers
-    if joker_opt then
-        eval_jokers = joker_opt.order
-        local re_play = Engine.find_best_play(hand_cards, eval_jokers, true, jinfo, needed, hands_left)
-        if re_play and (re_play.ev > best_play.ev + 0.5 or (re_play.min >= needed and best_play.min < needed)) then
-            best_play = re_play
-            joker_opt.score = re_play
-            joker_opt.gain = re_play.ev - joker_opt.base_score.ev
+    if not best_play.has_face_down then
+        joker_opt = Engine.optimize_jokers(best_play.cards, hand_cards, current_jokers)
+        if joker_opt then
+            eval_jokers = joker_opt.order
+            local re_play = Engine.find_best_play(hand_cards, eval_jokers, true, jinfo, needed, hands_left)
+            if re_play and (re_play.ev > best_play.ev + 0.5 or (re_play.min >= needed and best_play.min < needed)) then
+                best_play = re_play
+                joker_opt.score = re_play
+                joker_opt.gain = re_play.ev - joker_opt.base_score.ev
+            end
         end
     end
 
-    -- 3. Optimize played card order (<= 7 DV.SIM calls)
-    local card_opt = Engine.optimize_card_order(best_play.cards, hand_cards, eval_jokers, jinfo)
-    if card_opt then
-        best_play.ordered_cards = card_opt.order
-        best_play.card_order_gain = card_opt.gain
-        best_play.min = card_opt.score.min
-        best_play.max = card_opt.score.max
-        best_play.ev = card_opt.score.ev
+    -- 3. Optimize played card order (skip if best_play contains face-down cards)
+    local card_opt = nil
+    if not best_play.has_face_down then
+        card_opt = Engine.optimize_card_order(best_play.cards, hand_cards, eval_jokers, jinfo)
+        if card_opt then
+            best_play.ordered_cards = card_opt.order
+            best_play.card_order_gain = card_opt.gain
+            best_play.min = card_opt.score.min
+            best_play.max = card_opt.score.max
+            best_play.ev = card_opt.score.ev
+        end
     end
 
     -- 4. Evaluate discards if needed (~120 DV.SIM calls max)

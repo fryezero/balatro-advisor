@@ -194,7 +194,7 @@ local function build_benchmark_samples(Engine, jinfo)
             pool[j], pool[r] = pool[r], pool[j]
             h[j] = pool[j]
         end
-        local cands = Engine.generate_play_candidates(h, max_select, nil, jinfo, true)
+        local cands = Engine.generate_play_candidates(h, max_select, nil, jinfo, true, true)
         local top3 = {}
         for i = 1, math.min(3, #cands) do top3[i] = cands[i] end
         samples[s] = { hand = h, plays = top3 }
