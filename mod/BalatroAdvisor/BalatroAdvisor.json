@@ -5,5 +5,5 @@
   "description": "Ultra-fast in-game hand, card-order, Joker-order, discard, dig-play, Tarot/Planet lifesaver, Shop (Jokers/Packs/Vouchers/Tarots/Planets), and Booster Pack opening optimizer.",
   "prefix": "advisor",
   "main_file": "main.lua",
-  "version": "2.4.1"
+  "version": "2.4.2"
 }

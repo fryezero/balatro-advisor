@@ -30,6 +30,41 @@ local function is_pack_mode(mode)
         or mode == "STANDARD_PACK"
 end
 
+local function detect_smods_pack_mode()
+    if not G.pack_cards or not G.pack_cards.cards or #G.pack_cards.cards == 0 then
+        return nil
+    end
+
+    -- 1. Steamodded stores the opened booster card in SMODS.OPENED_BOOSTER
+    local kind = SMODS and SMODS.OPENED_BOOSTER
+        and SMODS.OPENED_BOOSTER.config
+        and SMODS.OPENED_BOOSTER.config.center
+        and SMODS.OPENED_BOOSTER.config.center.kind
+    if kind == "Buffoon" then return "BUFFOON_PACK" end
+    if kind == "Arcana" then return "TAROT_PACK" end
+    if kind == "Celestial" then return "PLANET_PACK" end
+    if kind == "Spectral" then return "SPECTRAL_PACK" end
+    if kind == "Standard" then return "STANDARD_PACK" end
+
+    -- 2. Fallback: infer pack type directly from the cards in G.pack_cards
+    local has_joker, has_planet, has_tarot, has_spectral, has_playing = false, false, false, false, false
+    for _, c in ipairs(G.pack_cards.cards) do
+        local set = c.ability and c.ability.set
+        if set == "Joker" then has_joker = true
+        elseif set == "Planet" then has_planet = true
+        elseif set == "Tarot" then has_tarot = true
+        elseif set == "Spectral" then has_spectral = true
+        elseif set == "Default" or set == "Enhanced" or (c.base and c.base.id) then has_playing = true
+        end
+    end
+    if has_joker then return "BUFFOON_PACK" end
+    if has_tarot then return "TAROT_PACK" end
+    if has_spectral then return "SPECTRAL_PACK" end
+    if has_planet then return "PLANET_PACK" end
+    if has_playing then return "STANDARD_PACK" end
+    return nil
+end
+
 local function get_active_mode()
     if not G then return nil end
     if G.STATE == G.STATES.SELECTING_HAND then
@@ -42,6 +77,8 @@ local function get_active_mode()
             or (G.shop_vouchers and G.shop_vouchers.cards) then
             return "SHOP"
         end
+    elseif G.STATES.SMODS_BOOSTER_OPENED and G.STATE == G.STATES.SMODS_BOOSTER_OPENED then
+        return detect_smods_pack_mode()
     elseif G.STATE == G.STATES.BUFFOON_PACK then
         if G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards > 0 then
             return "BUFFOON_PACK"
