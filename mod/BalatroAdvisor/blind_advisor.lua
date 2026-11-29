@@ -257,6 +257,31 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         and (G.GAME.used_vouchers["v_retcon"]
             or (G.GAME.used_vouchers["v_directors_cut"] and not G.GAME.round_resets.boss_rerolled))
 
+    -- Blind-Enter Blueprint/Brainstorm Micro: copy Burglar (+6 Hands!), Certificate, Marble, or Riff-Raff!
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local joker_opt = nil
+    if cfg.bp_micro ~= false and (prof.jinfo.has_blueprint or prof.jinfo.has_brainstorm) then
+        local current_jokers = (G.jokers and G.jokers.cards) or {}
+        local enter_targets = {
+            { key = "j_burglar", label = "BP->Burglar (+Hands!)" },
+            { key = "j_certificate", label = "BP->Certificate (2x Seal!)" },
+            { key = "j_marble", label = "BP->Marble (2x Stone!)" },
+            { key = "j_riff_raff", label = "BP->Riff-Raff (4x Jokers!)" },
+        }
+        for _, et in ipairs(enter_targets) do
+            local tj = prof.jinfo.by_key[et.key]
+            if tj and not tj.debuff then
+                if et.key ~= "j_riff_raff" or prof.free_joker_slots >= 2 then
+                    local ord = Engine.build_bp_copy_order(current_jokers, tj)
+                    if ord then
+                        joker_opt = { order = ord, gain = 0, phase_label = et.label }
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     -- BOSS BLIND ON DECK
     if blind_type == "Boss" then
         if boss_threat == "DANGER" and not has_chicot and not has_luchador and can_reroll_boss then
@@ -265,6 +290,7 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
                 action = "REROLL_BOSS",
                 headline = "REROLL BOSS ($10): " .. boss_name,
                 subline = boss_note .. "  |  Use Reroll Boss button!",
+                joker_opt = joker_opt,
             }
         end
 
@@ -280,6 +306,7 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             action = (boss_threat == "DANGER" and not has_chicot) and "WARN_BOSS" or "PLAY_BLIND",
             headline = "PLAY BOSS: " .. boss_name,
             subline = boss_note .. extra,
+            joker_opt = joker_opt,
         }
     end
 
@@ -331,6 +358,11 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         play_value = play_value - perishable_n * 4
     end
 
+    -- Endless mode values Negative / Voucher / Double / Ethereal / Charm higher!
+    if cfg.goal_mode == "ENDLESS" and (tag_key == "tag_negative" or tag_key == "tag_voucher" or tag_key == "tag_double" or tag_key == "tag_ethereal") then
+        tag_val = tag_val + 14
+    end
+
     local want_skip = (tag_val >= play_value + 4)
     local boss_warn = (boss_threat == "DANGER") and ("  |  Boss ALERT: " .. boss_name .. "!") or ("  |  Boss: " .. boss_name)
 
@@ -341,6 +373,7 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             action = "SKIP_TAG",
             headline = string.format("SKIP %s -> %s%s", blind_type:upper(), tag_name, dbl_str),
             subline = tag_note .. boss_warn,
+            joker_opt = joker_opt,
         }
     else
         local reason = (scaling_count >= 2) and "Keep scaling Jokers & shop"
@@ -351,6 +384,7 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             action = "PLAY_BLIND",
             headline = string.format("PLAY %s BLIND - %s", blind_type:upper(), reason),
             subline = string.format("Tag: %s (%s)%s", tag_name, tag_note, boss_warn),
+            joker_opt = joker_opt,
         }
     end
 end

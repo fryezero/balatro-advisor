@@ -346,6 +346,8 @@ end
 -- ============================================================
 local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spectral)
     local hand_cards = (G.hand and G.hand.cards) or {}
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
     local best = nil
 
     for _, c in ipairs(pack_cards) do
@@ -508,6 +510,11 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
         end
 
         if prof.has_fortune_teller and not is_spectral then score = score + 8 end
+        -- Endless mode prioritizes Red Seal, Cryptid, Ectoplasm, Death, Hanged Man, Chariot (Steel), Justice (Glass)!
+        if is_endless then
+            if key == "c_deja_vu" or key == "c_cryptid" or key == "c_ectoplasm" then score = score + 22
+            elseif key == "c_death" or key == "c_hanged_man" or key == "c_chariot" or key == "c_justice" then score = score + 14 end
+        end
 
         if not best or score > best.score then
             best = { card = c, score = score, note = note, targets = targets, is_death = is_death }

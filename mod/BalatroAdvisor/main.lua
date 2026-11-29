@@ -1,18 +1,27 @@
--- Balatro Advisor v2.6 - Steamodded Entry, Async Coroutine Runner, Hand + Blinds/Tags + Consumables + Shop + All Packs HUD
+-- Balatro Advisor v3.0 - Superhuman Hybrid Solver (FastSim + DV.SIM Verify + Safe-to-Farm + BP Micro + Kill Clock + All Packs + Tags)
 
 local mod_path = SMODS.current_mod.path
+local mod_config = SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
+SMODS.current_mod.config = mod_config
+
+local FastSim = assert(loadfile(mod_path .. "fast_sim.lua"))()
 local Engine = assert(loadfile(mod_path .. "advisor_engine.lua"))()
 local ShopAdvisor = assert(loadfile(mod_path .. "shop_advisor.lua"))()
 local ConsumableAdvisor = assert(loadfile(mod_path .. "consumable_advisor.lua"))()
 local PackAdvisor = assert(loadfile(mod_path .. "pack_advisor.lua"))()
 local BlindAdvisor = assert(loadfile(mod_path .. "blind_advisor.lua"))()
 
+Engine.set_fast_sim(FastSim)
+Engine.set_config(mod_config)
+
 BALATRO_ADVISOR = {
+    fast_sim = FastSim,
     engine = Engine,
     shop = ShopAdvisor,
     consumable = ConsumableAdvisor,
     pack = PackAdvisor,
     blind = BlindAdvisor,
+    config = mod_config,
     result = nil,
     mode = nil, -- "HAND", "BLIND_SELECT", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
     collapsed = false,
@@ -237,7 +246,7 @@ local function build_shop_hud_definition(res)
     local header_color = G.C.GREY
     if res.action == "BUY" or res.action == "PICK" then
         header_color = G.C.GREEN
-    elseif res.action == "SWAP" then
+    elseif res.action == "SWAP" or res.action == "REROLL" then
         header_color = G.C.ORANGE
     elseif res.action == "SELL" then
         header_color = G.C.RED
@@ -287,6 +296,7 @@ local function build_shop_hud_definition(res)
     end
 
     if res.joker_opt then
+        local jlbl = res.joker_opt.phase_label and ("[3] " .. res.joker_opt.phase_label) or "[3] Sort Jokers"
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -300,7 +310,7 @@ local function build_shop_hud_definition(res)
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[3] Sort Jokers", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = jlbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
@@ -543,26 +553,44 @@ local function build_blind_select_hud_definition(res)
     local top_cols = {
         {
             n = G.UIT.C,
-            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.045, minw = 4.6 },
+            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.045, minw = 4.2 },
             nodes = {
                 { n = G.UIT.T, config = { text = res.headline or "Blind Advisor", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         },
-        {
+    }
+    if res.joker_opt and res.joker_opt.phase_label then
+        top_cols[#top_cols + 1] = {
             n = G.UIT.C,
             config = {
                 align = "cm",
-                colour = G.C.GREY,
+                colour = G.C.ORANGE,
                 r = 0.08,
                 padding = 0.045,
-                minw = 0.42,
+                minw = 1.25,
                 emboss = 0.03,
-                button = "advisor_toggle_collapse",
+                button = "advisor_sort_jokers",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = "[3] " .. res.joker_opt.phase_label, scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
+        }
+    end
+    top_cols[#top_cols + 1] = {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = G.C.GREY,
+            r = 0.08,
+            padding = 0.045,
+            minw = 0.42,
+            emboss = 0.03,
+            button = "advisor_toggle_collapse",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 
@@ -680,6 +708,17 @@ local function build_hud_definition()
                     Engine.format_num(res.needed)
                 )
             end
+        elseif (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
+            header_color = G.C.GOLD
+            local verb = (res.action == "FARM_DISCARD") and "FARM DISCARD" or "FARM PLAY"
+            headline = string.format("SAFE %s: %s", verb, res.farm_rec.label)
+            cards_line = ((res.action == "FARM_DISCARD") and "Farm discard: " or "Farm play: ") .. Engine.format_cards(res.farm_rec.cards)
+            subline = string.format(
+                "%s  |  Win guaranteed: %s (%s)",
+                res.farm_rec.note or "Free value before winning!",
+                bp.hand_name,
+                Engine.format_num(bp.min)
+            )
         elseif res.action == "DISCARD" and res.best_discard then
             header_color = G.C.ORANGE
             headline = string.format(
@@ -755,10 +794,17 @@ local function build_hud_definition()
             )
         end
         if res.joker_opt then
-            tips[#tips + 1] = "Sort Jokers: +" .. Engine.format_num(res.joker_opt.gain)
+            if res.joker_opt.phase_label then
+                tips[#tips + 1] = "Phase Micro: " .. res.joker_opt.phase_label
+            elseif (res.joker_opt.gain or 0) > 0 then
+                tips[#tips + 1] = "Sort Jokers: +" .. Engine.format_num(res.joker_opt.gain)
+            end
         end
         if res.card_opt then
             tips[#tips + 1] = "Auto card order: +" .. Engine.format_num(res.card_opt.gain)
+        end
+        if mod_config.goal_mode == "ENDLESS" then
+            tips[#tips + 1] = "[Endless Mode]"
         end
         if #tips > 0 then
             bonus_line = table.concat(tips, "  |  ")
@@ -788,7 +834,8 @@ local function build_hud_definition()
     end
 
     if res and res.best_play and res.best_play.cards and #res.best_play.cards > 0 then
-        local play_lbl = res.card_opt and "[1] Best Play +Order" or "[1] Best Play"
+        local play_lbl = (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and "[1] Win Now"
+            or (res.card_opt and "[1] Best Play +Order" or "[1] Best Play")
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -807,7 +854,27 @@ local function build_hud_definition()
         }
     end
 
-    if res and res.action == "DIG_PLAY" and res.best_dig then
+    if res and (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
+        local flbl = (res.action == "FARM_DISCARD")
+            and ("[2] Farm Discard (" .. #res.farm_rec.cards .. ")")
+            or ("[2] Farm Play (" .. #res.farm_rec.cards .. ")")
+        btn_nodes[#btn_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.GOLD,
+                r = 0.1,
+                padding = 0.07,
+                minw = 1.60,
+                emboss = 0.04,
+                button = "advisor_select_farm",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = flbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+    elseif res and res.action == "DIG_PLAY" and res.best_dig then
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -844,6 +911,7 @@ local function build_hud_definition()
     end
 
     if res and res.joker_opt then
+        local jlbl = res.joker_opt.phase_label and ("[3] " .. res.joker_opt.phase_label) or "[3] Sort Jokers"
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -857,7 +925,7 @@ local function build_hud_definition()
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[3] Sort Jokers", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = jlbl, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
@@ -1038,6 +1106,121 @@ G.FUNCS.advisor_select_dig = function(e)
     highlight_cards(res.best_dig.cards)
 end
 
+G.FUNCS.advisor_select_farm = function(e)
+    local res = BALATRO_ADVISOR.result
+    if not res or not res.farm_rec or not res.farm_rec.cards or not G.hand then return end
+    highlight_cards(res.farm_rec.cards)
+end
+
+-- Toggle Divvy's Preview live score calculator ON/OFF instantaneously with [P]!
+G.FUNCS.advisor_toggle_preview = function(e)
+    if not G or not G.SETTINGS or not G.SETTINGS.DV then return end
+    G.SETTINGS.DV.preview_score = not G.SETTINGS.DV.preview_score
+    if G.HUD and DV and DV.PRE then
+        local score_wrap = G.HUD:get_UIE_by_ID("dv_pre_score_wrap")
+        local score_node = G.HUD:get_UIE_by_ID("dv_pre_score")
+        local manual_btn = G.HUD:get_UIE_by_ID("dv_pre_manual_button")
+        if G.SETTINGS.DV.preview_score then
+            if not score_node and not manual_btn and score_wrap then
+                if G.SETTINGS.DV.manual_preview then
+                    G.HUD:add_child(DV.PRE.get_manual_preview_button(), score_wrap)
+                else
+                    G.HUD:add_child(DV.PRE.get_score_node(), score_wrap)
+                    DV.PRE.data = DV.PRE.simulate()
+                end
+            end
+        else
+            if score_node and score_node.parent then score_node.parent:remove() end
+            if manual_btn and manual_btn.parent then manual_btn.parent:remove() end
+        end
+        G.HUD:recalculate()
+    end
+    if G.save_settings then pcall(function() G:save_settings() end) end
+    play_sound("button")
+end
+
+-- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M]!
+G.FUNCS.advisor_toggle_goal_mode = function(e)
+    mod_config.goal_mode = (mod_config.goal_mode == "ENDLESS") and "ANTE8" or "ENDLESS"
+    Engine.set_config(mod_config)
+    if SMODS and SMODS.save_mod_config then pcall(SMODS.save_mod_config, SMODS.current_mod) end
+    BALATRO_ADVISOR.last_sig = nil
+    play_sound("button")
+end
+
+G.FUNCS.advisor_cycle_goal_mode = function(args)
+    if not args then return end
+    mod_config.goal_mode = (args.to_key == 2) and "ENDLESS" or "ANTE8"
+    Engine.set_config(mod_config)
+    if SMODS and SMODS.save_mod_config then pcall(SMODS.save_mod_config, SMODS.current_mod) end
+    BALATRO_ADVISOR.last_sig = nil
+end
+
+-- Native Steamodded Mod Config UI (Mods -> Balatro Advisor -> Config)
+SMODS.current_mod.config_tab = function()
+    local nodes = {
+        create_toggle({
+            label = "Enable Balatro Advisor",
+            ref_table = mod_config,
+            ref_value = "enabled",
+            callback = function()
+                if not mod_config.enabled then BALATRO_ADVISOR.hide_hud() end
+                BALATRO_ADVISOR.last_sig = nil
+            end,
+        }),
+        create_option_cycle({
+            label = "Strategy Goal Mode [M]",
+            options = { "Ante 8 Win", "Endless High-Score" },
+            current_option = (mod_config.goal_mode == "ENDLESS") and 2 or 1,
+            opt_callback = "advisor_cycle_goal_mode",
+            w = 4.2,
+            scale = 0.8,
+        }),
+        create_toggle({
+            label = "Safe-to-Farm Pre-Win Advice",
+            ref_table = mod_config,
+            ref_value = "safe_farm",
+            callback = function() BALATRO_ADVISOR.last_sig = nil end,
+        }),
+        create_toggle({
+            label = "Blueprint / Brainstorm Phase Micro",
+            ref_table = mod_config,
+            ref_value = "bp_micro",
+            callback = function() BALATRO_ADVISOR.last_sig = nil end,
+        }),
+    }
+    if G and G.SETTINGS and G.SETTINGS.DV then
+        nodes[#nodes + 1] = create_toggle({
+            label = "Live Score Calculator [P]",
+            ref_table = G.SETTINGS.DV,
+            ref_value = "preview_score",
+            callback = function()
+                -- Toggle already flipped value; sync HUD cleanly
+                if G.HUD and DV and DV.PRE then
+                    local score_wrap = G.HUD:get_UIE_by_ID("dv_pre_score_wrap")
+                    local score_node = G.HUD:get_UIE_by_ID("dv_pre_score")
+                    local manual_btn = G.HUD:get_UIE_by_ID("dv_pre_manual_button")
+                    if G.SETTINGS.DV.preview_score then
+                        if not score_node and not manual_btn and score_wrap then
+                            G.HUD:add_child(DV.PRE.get_score_node(), score_wrap)
+                            DV.PRE.data = DV.PRE.simulate()
+                        end
+                    else
+                        if score_node and score_node.parent then score_node.parent:remove() end
+                        if manual_btn and manual_btn.parent then manual_btn.parent:remove() end
+                    end
+                    G.HUD:recalculate()
+                end
+            end,
+        })
+    end
+    return {
+        n = G.UIT.ROOT,
+        config = { align = "cm", padding = 0.1, r = 0.1, colour = G.C.BLACK },
+        nodes = nodes,
+    }
+end
+
 -- Prep consumable: highlights target hand cards (auto-ordering LEFT=victim, RIGHT=source for Death!)
 -- AND selects the consumable in G.consumeables so Balatro's native USE button pops out!
 G.FUNCS.advisor_prep_consumable = function(e)
@@ -1114,11 +1297,22 @@ G.FUNCS.advisor_toggle_collapse = function(e)
     BALATRO_ADVISOR.render_hud()
 end
 
--- Keyboard shortcuts: [1] Play/Buy, [2] Discard/Dig/Sell, [3] Sort Jokers, [4] Prep Tarot/Planet, [H] Hide/Show
+-- Keyboard shortcuts: [1] Play/Buy/Pack, [2] Discard/Dig/Farm/Sell, [3] Sort/BP Micro, [4] Prep Tarot/Planet, [H] Hide/Show, [P] Toggle Calculator, [M] Ante8/Endless Mode
 local orig_key_press = Controller.key_press_update
 function Controller:key_press_update(key, dt)
     orig_key_press(self, key, dt)
     if self.text_input_hook or G.OVERLAY_MENU or G.ACTIVE_MOD_UI then return end
+
+    if key == "p" then
+        G.FUNCS.advisor_toggle_preview()
+        return
+    end
+    if key == "m" then
+        G.FUNCS.advisor_toggle_goal_mode()
+        return
+    end
+
+    if not mod_config.enabled then return end
     local mode = get_active_mode()
     if not mode then return end
 
@@ -1136,7 +1330,9 @@ function Controller:key_press_update(key, dt)
         if key == "1" then
             G.FUNCS.advisor_select_play()
         elseif key == "2" then
-            if res and res.action == "DIG_PLAY" and res.best_dig then
+            if res and (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
+                G.FUNCS.advisor_select_farm()
+            elseif res and res.action == "DIG_PLAY" and res.best_dig then
                 G.FUNCS.advisor_select_dig()
             elseif res and res.best_discard and res.discards_left > 0 then
                 G.FUNCS.advisor_select_discard()
@@ -1150,7 +1346,7 @@ function Controller:key_press_update(key, dt)
         elseif key == "2" and res and res.sell_card then
             G.FUNCS.advisor_focus_sell()
         end
-    else
+    elseif mode ~= "BLIND_SELECT" then
         -- Arcana / Celestial / Spectral / Standard packs
         if key == "1" and res and res.action == "PICK" and res.pick_card then
             G.FUNCS.advisor_prep_pack_pick()
@@ -1162,6 +1358,12 @@ end
 local orig_game_update = Game.update
 function Game:update(dt)
     orig_game_update(self, dt)
+
+    if not mod_config.enabled then
+        if BALATRO_ADVISOR.hud then BALATRO_ADVISOR.hide_hud() end
+        BALATRO_ADVISOR.co = nil
+        return
+    end
 
     local mode = get_active_mode()
     if not mode then
@@ -1243,7 +1445,7 @@ function Game:update(dt)
         if not ok then
             BALATRO_ADVISOR.co = nil
             BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
-            sendErrorMessage("BalatroAdvisor v2.6 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            sendErrorMessage("BalatroAdvisor v3.0 coroutine error: " .. tostring(res), "BalatroAdvisor")
             BALATRO_ADVISOR.render_hud()
         elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
             BALATRO_ADVISOR.co = nil
@@ -1263,4 +1465,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v2.6 loaded (Hand + Boss Blinds + Tags + Consumables + Shop + All Packs)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v3.0 loaded (FastSim + Safe-Farm + BP Micro + Kill Clock + Bosses + Tags + All Packs)!", "BalatroAdvisor")

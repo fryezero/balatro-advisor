@@ -2,8 +2,8 @@
   "id": "balatro_advisor",
   "name": "Balatro Advisor",
   "author": ["Custom"],
-  "description": "Ultra-fast in-game hand, card-order, Joker-order, Boss Blind, Skip Tag, discard, dig-play, Tarot/Planet lifesaver, Shop, and Booster Pack opening optimizer.",
+  "description": "Superhuman in-game Balatro solver: FastSim + DV.SIM verify, Safe-to-Farm, Blueprint/Brainstorm Phase Micro, Kill Clock & Reroll optimizer, 2-Consumable Chains, Boss Blinds, Skip Tags, Shop & All Packs.",
   "prefix": "advisor",
   "main_file": "main.lua",
-  "version": "2.6.0"
+  "version": "3.0.0"
 }

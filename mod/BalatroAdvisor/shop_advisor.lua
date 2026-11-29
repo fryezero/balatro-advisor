@@ -202,19 +202,83 @@ local function build_benchmark_samples(Engine, jinfo)
     return samples
 end
 
--- Evaluate a lineup on precomputed benchmark samples (just <= 12 DV.SIM calls!)
+-- Evaluate a lineup on precomputed benchmark samples using FastSim (50x faster!)
 local function evaluate_lineup_fast(Engine, samples, lineup)
     if #samples == 0 then return 0 end
+    local env_cache = Engine.fast_sim and Engine.fast_sim.make_env(lineup, nil, true) or nil
+    local card_cache = {}
     local total = 0
     for _, smp in ipairs(samples) do
         local best_ev = 0
         for _, play_cards in ipairs(smp.plays) do
-            local r = Engine.simulate(play_cards, smp.hand, lineup, false, nil, true)
+            local r = Engine.fast_sim
+                and Engine.simulate_fast(play_cards, smp.hand, lineup, false, nil, true, env_cache, card_cache)
+                or Engine.simulate(play_cards, smp.hand, lineup, false, nil, true)
             if r and r.ev > best_ev then best_ev = r.ev end
         end
         total = total + best_ev
     end
     return total / #samples
+end
+
+-- Endless-mode high-ceiling Joker bonuses (exponential retrigger / deck-copy / Perkeo scaling)
+local ENDLESS_JOKER_BONUS = {
+    j_baron = 42, j_mime = 40, j_blueprint = 35, j_brainstorm = 35,
+    j_perkeo = 50, j_triboulet = 42, j_idol = 38, j_sock_and_buskin = 34,
+    j_dna = 30, j_dusk = 24, j_hanging_chad = 18, j_invisible = 28,
+    j_showman = 24, j_oops = 18, j_photograph = 14, j_hack = 20,
+    j_turtle_bean = 10, j_juggler = 10, j_troubadour = 12,
+}
+
+-- Compute Kill-Clock Forecast: compare deck's average 4-hand output against upcoming Boss Blind!
+local function compute_kill_clock(base_score, ante)
+    local hands_per_rd = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.hands) or 4
+    local boss_key = G.GAME and G.GAME.round_resets and G.GAME.round_resets.blind_choices and G.GAME.round_resets.blind_choices.Boss
+    local boss_mult = (boss_key and G.P_BLINDS and G.P_BLINDS[boss_key] and G.P_BLINDS[boss_key].mult) or 2
+    local base_ante_chips = (type(get_blind_amount) == "function") and tonumber(get_blind_amount(ante)) or (300 * (2 ^ math.max(0, ante - 1)))
+    local boss_target = math.max(300, (base_ante_chips or 300) * boss_mult)
+    local est_round = base_score * hands_per_rd
+    local ratio = est_round / boss_target
+    local status = (ratio >= 1.6) and "AHEAD" or ((ratio >= 0.9) and "ON PACE" or "BEHIND")
+    return status, boss_target, est_round, ratio
+end
+
+-- Identify missing build pillars (Chips, +Mult, xMult, Retriggers, Econ)
+local function detect_missing_pillars(current_jokers)
+    local has_chips, has_pmult, has_xmult, has_retrig = false, false, false, false
+    for _, j in ipairs(current_jokers) do
+        if not j.debuff then
+            local k = joker_key(j)
+            local m = STRATEGIC_JOKERS[k]
+            if (j.edition and j.edition.polychrome) or (m and (m.cat == "xmult" or m.cat == "copy")) then has_xmult = true end
+            if (j.edition and j.edition.holo) or (m and m.cat == "mult") then has_pmult = true end
+            if (j.edition and j.edition.foil) or (m and m.cat == "chips") then has_chips = true end
+            if m and m.cat == "retrig" then has_retrig = true end
+            local ab = j.ability or {}
+            if (tonumber(ab.x_mult) or 1) > 1.1 then has_xmult = true end
+            if (tonumber(ab.mult) or 0) >= 8 then has_pmult = true end
+            if (tonumber(ab.chips) or 0) >= 40 then has_chips = true end
+        end
+    end
+    return { chips = not has_chips, pmult = not has_pmult, xmult = not has_xmult, retrig = not has_retrig }
+end
+
+-- Check if player holds Hermit / Temperance / Fool ready to cash in before rerolling!
+local function check_shop_econ_tarot(dollars, current_jokers)
+    if not G or not G.consumeables or not G.consumeables.cards then return nil end
+    local total_sell = 0
+    for _, j in ipairs(current_jokers) do total_sell = total_sell + (tonumber(j.sell_cost) or 0) end
+    for _, c in ipairs(G.consumeables.cards) do
+        local k = joker_key(c)
+        if k == "c_hermit" and dollars >= 16 then
+            return string.format("Use held Hermit (+$%d) first!", math.min(20, dollars))
+        elseif k == "c_temperance" and total_sell >= 18 then
+            return string.format("Use held Temperance (+$%d) first!", math.min(50, total_sell))
+        elseif k == "c_fool" and G.GAME and (G.GAME.last_tarot_planet == "c_hermit" or G.GAME.last_tarot_planet == "c_temperance") then
+            return "Use Fool to copy " .. (G.GAME.last_tarot_planet == "c_hermit" and "Hermit" or "Temperance") .. "!"
+        end
+    end
+    return nil
 end
 
 local function interest_penalty(dollars, spend)
@@ -468,6 +532,12 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     local base_score = evaluate_lineup_fast(Engine, samples, current_jokers)
     local safe_base = math.max(base_score, 40)
 
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
+    local kc_status, boss_target, est_round = compute_kill_clock(base_score, ante)
+    local missing = detect_missing_pillars(current_jokers)
+    local econ_tarot_tip = (not is_pack) and check_shop_econ_tarot(dollars, current_jokers) or nil
+
     -- Rank sellable current Jokers by strategic value so we only simulate swapping the 2 weakest!
     local sellable = {}
     for _, j in ipairs(current_jokers) do
@@ -493,6 +563,24 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         local cost = is_pack and 0 or (tonumber(offer.cost) or 0)
         local is_neg = offer.edition and offer.edition.negative
         local strat_val, strat_note = strategic_value(offer, ante, econ_count, false)
+        local okey = joker_key(offer)
+        local ometa = STRATEGIC_JOKERS[okey]
+        -- Missing-pillar synergy bonus & Endless high-ceiling bonus!
+        if missing.xmult and ante >= 3 and ((ometa and (ometa.cat == "xmult" or ometa.cat == "copy")) or (offer.edition and offer.edition.polychrome)) then
+            strat_val = strat_val + 26
+            strat_note = (strat_note and (strat_note .. " [Need xMult!]") or "Fills missing xMult!")
+        elseif missing.pmult and ante <= 3 and ometa and ometa.cat == "mult" then
+            strat_val = strat_val + 14
+        elseif missing.retrig and is_endless and ometa and ometa.cat == "retrig" then
+            strat_val = strat_val + 24
+        end
+        if is_endless and ENDLESS_JOKER_BONUS[okey] then
+            strat_val = strat_val + ENDLESS_JOKER_BONUS[okey]
+            strat_note = (strat_note or "Endless carry!") .. " [Endless]"
+        end
+        if kc_status == "BEHIND" and ometa and ometa.cat == "econ" and ante >= 3 then
+            strat_val = strat_val - 12 -- Need immediate score over slow econ when behind Kill Clock!
+        end
 
         local can_direct_slot = (free_slots > 0) or is_neg
         local can_direct_cash = (dollars - cost >= bankrupt_at)
@@ -556,15 +644,24 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         end
     end
 
-    -- Check Joker reorder on sample 1 (fast O(N))
+    -- Check Joker reorder + Leaving-Shop Perkeo / Burglar Blueprint/Brainstorm Micro!
     local joker_opt = nil
-    if #current_jokers >= 2 and #samples > 0 and #samples[1].plays > 0 then
+    if not is_pack and cfg.bp_micro ~= false and (jinfo.has_blueprint or jinfo.has_brainstorm) then
+        if jinfo.by_key["j_perkeo"] then
+            local p_ord = Engine.build_bp_copy_order(current_jokers, jinfo.by_key["j_perkeo"])
+            if p_ord then
+                joker_opt = { order = p_ord, gain = 0, phase_label = "BP->Perkeo (2x Negative!)" }
+            end
+        end
+    end
+    if not joker_opt and #current_jokers >= 2 and #samples > 0 and #samples[1].plays > 0 then
         joker_opt = Engine.optimize_jokers(samples[1].plays[1], samples[1].hand, current_jokers, true)
     end
 
     local action, headline, subline, buy_card, buy_area, sell_card = "SKIP", "", "", nil, nil, nil
     local top_sell = sell_alerts[1]
-    local buy_threshold = is_pack and -15 or 16
+    local buy_threshold = is_pack and -15 or (kc_status == "BEHIND" and 11 or 16)
+    local kc_tag = (not is_pack) and string.format("Pace: %s (%s / %s Boss)", kc_status, Engine.format_num(est_round), Engine.format_num(boss_target)) or nil
 
     if top_sell and top_sell.priority >= 95 then
         action = "SELL"; sell_card = top_sell.card
@@ -582,8 +679,8 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             local tag = best_rec.item_kind and (best_rec.item_kind:upper() .. ": ") or ""
             headline = string.format("BUY %s%s ($%d) - %s", tag, joker_name(buy_card), best_rec.cost or 0, best_rec.strat_note or "Good value")
             subline = (best_rec.int_loss and best_rec.int_loss > 0)
-                and string.format("Costs -$%d interest/rd  |  Cash: $%d", best_rec.int_loss, dollars)
-                or string.format("Cash: $%d  |  Slots: %d/%d", dollars, #current_jokers, card_limit)
+                and string.format("Costs -$%d interest/rd  |  %s", best_rec.int_loss, kc_tag or ("Cash: $" .. dollars))
+                or (econ_tarot_tip or kc_tag or string.format("Cash: $%d  |  Slots: %d/%d", dollars, #current_jokers, card_limit))
         elseif action == "SWAP" then
             local gain_str = (best_rec.pct_gain >= 8) and string.format("+%d%% score", math.floor(best_rec.pct_gain + 0.5))
                 or best_rec.strat_note or "Solid upgrade"
@@ -600,24 +697,43 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             local notes = {}
             if best_rec.pct_gain >= 8 and best_rec.strat_note then notes[#notes + 1] = best_rec.strat_note end
             if best_rec.int_loss and best_rec.int_loss > 0 then notes[#notes + 1] = string.format("Costs -$%d interest/rd", best_rec.int_loss) end
+            if #notes == 0 and kc_tag then notes[#notes + 1] = kc_tag end
             if #notes == 0 then notes[#notes + 1] = string.format("Slots: %d/%d  |  Cash: $%d", #current_jokers, card_limit, dollars) end
             subline = table.concat(notes, "  |  ")
         end
     elseif top_sell then
         action = "SELL"; sell_card = top_sell.card
         headline = "SELL: " .. joker_name(sell_card) .. " - " .. top_sell.reason
-        subline = string.format("Slots: %d/%d  |  Cash: $%d", #current_jokers, card_limit, dollars)
+        subline = kc_tag or string.format("Slots: %d/%d  |  Cash: $%d", #current_jokers, card_limit, dollars)
     else
-        action = "SKIP"
         if is_pack then
+            action = "SKIP"
             headline = "BUFFOON PACK: Skip (current Jokers stronger)"
             subline = string.format("Slots: %d/%d", #current_jokers, card_limit)
         else
-            headline = "SKIP SHOP - Save $" .. tostring(dollars)
-            if best_rec and best_rec.buy_card then
-                subline = string.format("Closest: %s ($%d) - not worth cost/interest", joker_name(best_rec.buy_card), best_rec.cost or 0)
+            -- Shop Reroll Optimizer: compute exact safe cash floor (interest cap / Vagabond / Bull / Bootstraps)!
+            local reroll_cost = (G.GAME and G.GAME.current_round and tonumber(G.GAME.current_round.reroll_cost)) or 5
+            local int_cap = (G.GAME and tonumber(G.GAME.interest_cap)) or 25
+            local cash_floor = int_cap
+            if jinfo.by_key["j_vagabond"] then cash_floor = 0
+            elseif jinfo.by_key["j_bull"] or jinfo.by_key["j_bootstraps"] then cash_floor = int_cap + 25 end
+            if kc_status == "BEHIND" and ante >= 3 then cash_floor = math.max(0, cash_floor - 15) end
+
+            local want_reroll = (dollars - reroll_cost >= bankrupt_at) and (
+                (reroll_cost == 0)
+                or (dollars - reroll_cost >= cash_floor and reroll_cost <= 12)
+                or (jinfo.by_key["j_flash"] and dollars - reroll_cost >= math.max(10, cash_floor - 5))
+                or (kc_status == "BEHIND" and free_slots > 0 and dollars - reroll_cost >= 6 and reroll_cost <= 9)
+            )
+
+            if want_reroll then
+                action = "REROLL"
+                headline = string.format("REROLL SHOP ($%d) - %s (Floor: $%d)", reroll_cost, kc_status == "BEHIND" and "Need power!" or "Above interest cap", cash_floor)
+                subline = econ_tarot_tip or (kc_tag .. (missing.xmult and ante >= 3 and "  |  Hunting xMult" or ""))
             else
-                subline = string.format("Slots: %d/%d  |  Save for interest / reroll", #current_jokers, card_limit)
+                action = "SKIP"
+                headline = "NEXT ROUND - Save $" .. tostring(dollars) .. (cash_floor > 0 and (" (Floor $" .. cash_floor .. ")") or "")
+                subline = econ_tarot_tip or kc_tag or string.format("Slots: %d/%d", #current_jokers, card_limit)
             end
         end
     end

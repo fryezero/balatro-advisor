@@ -217,7 +217,7 @@ try {
     # Verification
     Write-Host ""
     Write-Host "==> Verifying installation..."
-    $required = @("BalatroAdvisor.json", "main.lua", "advisor_engine.lua", "blind_advisor.lua", "consumable_advisor.lua", "shop_advisor.lua", "pack_advisor.lua")
+    $required = @("BalatroAdvisor.json", "config.lua", "main.lua", "fast_sim.lua", "advisor_engine.lua", "blind_advisor.lua", "consumable_advisor.lua", "shop_advisor.lua", "pack_advisor.lua")
     foreach ($f in $required) {
         if (-not (Test-Path (Join-Path $advisorDest $f))) {
             throw "Missing required file: $(Join-Path $advisorDest $f)"

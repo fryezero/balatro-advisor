@@ -230,10 +230,11 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             local key = cons_key(cons)
             local set = cons.ability and cons.ability.set
 
-            -- 1. Planet Card (1 eval!)
+            -- 1. Planet Card (1 eval! Respects Observatory 1.5x held-Planet multiplier!)
             if set == "Planet" and cons.ability and cons.ability.consumeable and cons.ability.consumeable.hand_type then
                 local ht = cons.ability.consumeable.hand_type
                 local hdata = G.GAME and G.GAME.hands and G.GAME.hands[ht]
+                local has_obs = G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory
                 if hdata then
                     Engine.set_yield_enabled(false)
                     local orig_l, orig_c, orig_m = hdata.level, hdata.chips, hdata.mult
@@ -252,7 +253,9 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                     Engine.set_yield_enabled(true)
                     Engine.maybe_yield()
 
-                    if ok and r then consider(cons, {}, r, 1, "Upgrade " .. ht, false) end
+                    if ok and r and (not has_obs or r.ev > base_ev * 1.02) then
+                        consider(cons, {}, r, has_obs and 3 or 1, "Upgrade " .. ht, false)
+                    end
                 end
 
             -- 2. Enhancement Tarots (1-2 surgical evals each!)
@@ -469,12 +472,101 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
         end
     end
 
+    -- 10. Multi-Consumable Combo Chain Check (e.g. Justice + Chariot, Justice + Planet, Chariot + Empress!)
+    -- Only runs when no single consumable beats the blind AND player holds 2+ scoring consumables!
+    if (not best_opt or not best_opt.beats_blind) and #G.consumeables.cards >= 2 then
+        local enh_entries = {}
+        local planet_entries = {}
+        for _, cons in ipairs(G.consumeables.cards) do
+            if not cons.debuff and cons.facing ~= "back" then
+                local k = cons_key(cons)
+                local set = cons.ability and cons.ability.set
+                if ENHANCE_TAROTS[k] then
+                    local spec = ENHANCE_TAROTS[k]
+                    local t = nil
+                    if spec.mode == "hold" then
+                        t = held_list[1]
+                    elseif spec.mode == "play" then
+                        t = best_played[1]
+                    end
+                    if t then
+                        enh_entries[#enh_entries + 1] = { cons = cons, key = k, spec = spec, target = t, name = cons_name(cons) }
+                    end
+                elseif set == "Planet" and cons.ability and cons.ability.consumeable and cons.ability.consumeable.hand_type then
+                    if not (G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory) then
+                        planet_entries[#planet_entries + 1] = { cons = cons, ht = cons.ability.consumeable.hand_type, name = cons_name(cons) }
+                    end
+                end
+            end
+        end
+
+        -- Test Enhancement + Enhancement (disjoint targets, e.g. Justice on played card + Chariot on held card!)
+        local combo_win = nil
+        for i = 1, math.min(3, #enh_entries) do
+            for j = i + 1, math.min(3, #enh_entries) do
+                local a, b = enh_entries[i], enh_entries[j]
+                if a.target ~= b.target then
+                    local r = with_patched_cards(
+                        { { card = a.target, enh = a.spec.enh }, { card = b.target, enh = b.spec.enh } },
+                        function() return eval_patched_hand(hand_cards) end
+                    )
+                    if r and r.min >= needed then
+                        combo_win = { first = a, second_name = b.name, score = r }
+                        break
+                    end
+                end
+            end
+            if combo_win then break end
+        end
+
+        -- Test Planet + Enhancement combo
+        if not combo_win and #planet_entries >= 1 and #enh_entries >= 1 then
+            local pe = planet_entries[1]
+            local ee = enh_entries[1]
+            local hdata = G.GAME and G.GAME.hands and G.GAME.hands[pe.ht]
+            if hdata then
+                Engine.set_yield_enabled(false)
+                local orig_l, orig_c, orig_m = hdata.level, hdata.chips, hdata.mult
+                hdata.level, hdata.chips, hdata.mult = orig_l + 1, orig_c + (hdata.l_chips or 0), orig_m + (hdata.l_mult or 0)
+                local ok, r = pcall(function()
+                    return with_patched_cards({ { card = ee.target, enh = ee.spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                end)
+                hdata.level, hdata.chips, hdata.mult = orig_l, orig_c, orig_m
+                Engine.set_yield_enabled(true)
+                Engine.maybe_yield()
+                if ok and r and r.min >= needed then
+                    combo_win = { first = { cons = pe.cons, key = cons_key(pe.cons), name = pe.name, target = nil }, second_name = ee.name, score = r }
+                end
+            end
+        end
+
+        if combo_win then
+            local f = combo_win.first
+            best_opt = {
+                consumable = f.cons,
+                name = f.name,
+                key = f.key,
+                targets = f.target and { f.target } or {},
+                score = combo_win.score,
+                gain_ev = combo_win.score.ev - base_ev,
+                beats_blind = true,
+                cost_tier = 2,
+                note = "Combo with " .. combo_win.second_name,
+                is_death = false,
+                chain_next = combo_win.second_name,
+            }
+        end
+    end
+
     local pace = needed / math.max(1, hands_left)
     local is_final_hand = (hands_left <= 1)
     local is_desperate = is_final_hand or (discards_left == 0 and base_ev < pace * 0.85)
 
     if best_opt then
-        if is_final_hand and best_opt.beats_blind then
+        if best_opt.chain_next then
+            best_opt.urgent = true
+            best_opt.urgency_reason = "COMBO w/ " .. best_opt.chain_next .. " WINS!"
+        elseif is_final_hand and best_opt.beats_blind then
             best_opt.urgent = true
             best_opt.urgency_reason = "SAVES RUN!"
         elseif is_final_hand and discards_left == 0 then
