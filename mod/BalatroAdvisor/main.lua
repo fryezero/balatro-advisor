@@ -346,31 +346,103 @@ local function build_shop_hud_definition(res)
 end
 
 local function build_pack_hud_definition(res)
+    local is_compact = (res.pack_type == "TAROT" or res.pack_type == "SPECTRAL")
     local header_color = G.C.GREEN
     if res.action == "SKIP" then
         header_color = G.C.BLUE
-    elseif res.pack_type == "SPECTRAL" or res.pack_type == "TAROT" then
+    elseif is_compact then
         header_color = G.C.PURPLE
+    end
+
+    local has_targets = res.targets and #res.targets > 0
+
+    if is_compact then
+        -- Ultra-compact 2-row layout for Arcana/Spectral packs so it fits cleanly
+        -- between G.jokers and the raised G.hand with zero overlap!
+        local top_cols = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm", colour = header_color, r = 0.08, padding = 0.045, minw = 3.2 },
+                nodes = {
+                    { n = G.UIT.T, config = { text = res.headline or "Pack Advisor", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                },
+            },
+        }
+
+        if res.action == "PICK" and res.pick_card then
+            local lbl = (res.is_death and has_targets) and "[1] Align Death"
+                or (has_targets and "[1] Prep" or "[1] Focus")
+            top_cols[#top_cols + 1] = {
+                n = G.UIT.C,
+                config = {
+                    align = "cm",
+                    colour = G.C.GREEN,
+                    r = 0.08,
+                    padding = 0.045,
+                    minw = 1.05,
+                    emboss = 0.03,
+                    button = "advisor_prep_pack_pick",
+                    hover = true,
+                },
+                nodes = {
+                    { n = G.UIT.T, config = { text = lbl, scale = 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                },
+            }
+        end
+
+        top_cols[#top_cols + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.GREY,
+                r = 0.08,
+                padding = 0.045,
+                minw = 0.42,
+                emboss = 0.03,
+                button = "advisor_toggle_collapse",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        }
+
+        local rows = {
+            { n = G.UIT.R, config = { align = "cm", padding = 0.02 }, nodes = top_cols },
+        }
+        if res.subline and res.subline ~= "" then
+            rows[#rows + 1] = {
+                n = G.UIT.R,
+                config = { align = "cm", padding = 0.01 },
+                nodes = {
+                    { n = G.UIT.T, config = { text = res.subline, scale = 0.24, colour = G.C.UI.TEXT_LIGHT } },
+                },
+            }
+        end
+
+        return {
+            n = G.UIT.ROOT,
+            config = {
+                align = "cm",
+                colour = G.C.DYN_UI.DARK,
+                outline = 1,
+                outline_colour = G.C.DYN_UI.BOSS_MAIN,
+                r = 0.12,
+                padding = 0.045,
+                emboss = 0.04,
+            },
+            nodes = rows,
+        }
     end
 
     local btn_nodes = {}
     if res.action == "PICK" and res.pick_card then
-        local has_targets = res.targets and #res.targets > 0
-        local lbl
-        if res.is_death and has_targets then
-            lbl = "[1] Align & Prep Death"
-        elseif has_targets then
-            lbl = "[1] Prep Targets & Card"
-        elseif res.pack_type == "TAROT" or res.pack_type == "SPECTRAL" then
-            lbl = "[1] Focus Use"
-        else
-            lbl = "[1] Focus Pick"
-        end
+        local lbl = "[1] Focus Pick"
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
                 align = "cm",
-                colour = (res.pack_type == "SPECTRAL" or res.pack_type == "TAROT") and G.C.PURPLE or G.C.GREEN,
+                colour = G.C.GREEN,
                 r = 0.1,
                 padding = 0.06,
                 minw = 1.65,
@@ -786,7 +858,7 @@ function BALATRO_ADVISOR.render_hud()
     if mode == "SHOP" then
         y_off = 0.12
     elseif mode == "TAROT_PACK" or mode == "SPECTRAL_PACK" then
-        y_off = 0.06
+        y_off = -0.05
     elseif is_pack_mode(mode) then
         y_off = 0.25
     end

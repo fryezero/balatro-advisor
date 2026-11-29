@@ -527,9 +527,9 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
     local tstr = (#best.targets > 0) and (" on " .. Engine.format_cards(best.targets)) or ""
     local sub = best.note
     if best.is_death and #best.targets == 2 then
-        sub = string.format("Death: [%s] LEFT -> copy of [%s] RIGHT  |  Press [1] to auto-align!", Engine.format_cards({ best.targets[1] }), Engine.format_cards({ best.targets[2] }))
+        sub = string.format("Death: [%s] LEFT -> copy of [%s] RIGHT", Engine.format_cards({ best.targets[1] }), Engine.format_cards({ best.targets[2] }))
     elseif #best.targets > 0 then
-        sub = best.note .. "  |  Press [1] to highlight targets & card"
+        sub = best.note .. "  |  [1] highlights targets & card"
     end
 
     return {
