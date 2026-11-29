@@ -21,6 +21,8 @@ An ultra-fast, zero-stutter in-game Steamodded advisor for **Balatro** that reco
   - **Celestial Packs:** Picks Black Hole or your highest-priority build hand with exact `Lv` / `Chips` / `Mult` preview (or skips for Red Card).
   - **Standard Packs:** Scores Seals, Editions, Enhancements, and build synergies; recommends Skip on plain deck-bloat cards (unless holding Hologram).
   - **Buffoon Packs:** Exact score simulation + Joker swap analysis.
+- **Skip Tag & Blind Select Advisor:** Evaluates every Skip Tag (Investment, Negative, Economy, Orbital exact hand, Boss reroll, Double Tag multiplier, Throwback, etc.) against the real opportunity cost of skipping a shop, interest, econ Jokers, and scaling Jokers—and warns when an upcoming Boss Blind counters your build (advising Director's Cut / Retcon reroll).
+- **Full Boss Blind Strategy:** Actively plays around all 28 Boss Blinds—including The Serpent (discard 1 -> draw 3 = +2 hand size!), The Ox (saves cash by avoiding your most-played hand), The Arm (protects hand levels), The Tooth (minimal cards played), The Mouth, The Hook, Cerulean Bell, Amber Acorn, Verdant Leaf (detects selling weakest Joker to un-debuff cards), Crimson Heart, and 100% fair face-down inference on The Mark / The House / The Wheel / The Fish.
 - **Zero-Stutter Performance:** Cooperative async coroutine capped at `2.5 ms/frame` with 10 Hz state polling.
 - **Never Auto-Spends:** Every button highlights/orders cards for you so you always click Balatro's native `PLAY`, `DISCARD`, `BUY`, `SELL`, or `USE` button yourself.
 
@@ -91,7 +93,8 @@ git pull; powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -OnlyMo
 mod/BalatroAdvisor/
 ├── BalatroAdvisor.json      # Steamodded mod manifest
 ├── main.lua                 # HUD, hotkeys, cooperative async coroutine runner
-├── advisor_engine.lua       # Hand, card-order, Joker-order, discard & dig-play engine
+├── advisor_engine.lua       # Hand, card-order, Joker-order, Boss Blind, discard & dig-play engine
+├── blind_advisor.lua        # Blind Select Skip Tag vs Play & Boss Threat/Reroll advisor
 ├── consumable_advisor.lua   # In-round Tarot / Planet / Spectral lifesaver
 ├── shop_advisor.lua         # Shop Jokers, Packs, Vouchers, Tarots/Planets & Buffoon Pack
 └── pack_advisor.lua         # Arcana, Celestial, Spectral & Standard Pack opening advisor
@@ -112,7 +115,7 @@ patches/
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v2.5 loaded (Hand + Face-Down Fair Engine + Consumables + Shop + All Packs)!
+  Balatro Advisor v2.6 loaded (Hand + Boss Blinds + Tags + Consumables + Shop + All Packs)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

@@ -210,7 +210,7 @@ fi
 echo ""
 echo "==> Verifying installation..."
 MISSING=0
-for f in BalatroAdvisor.json main.lua advisor_engine.lua consumable_advisor.lua shop_advisor.lua pack_advisor.lua; do
+for f in BalatroAdvisor.json main.lua advisor_engine.lua blind_advisor.lua consumable_advisor.lua shop_advisor.lua pack_advisor.lua; do
     if [[ ! -f "$MODS_DIR/BalatroAdvisor/$f" ]]; then
         echo "  [MISSING] $MODS_DIR/BalatroAdvisor/$f" >&2
         MISSING=1

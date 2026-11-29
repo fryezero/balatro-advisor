@@ -2,8 +2,8 @@
   "id": "balatro_advisor",
   "name": "Balatro Advisor",
   "author": ["Custom"],
-  "description": "Ultra-fast in-game hand, card-order, Joker-order, discard, dig-play, Tarot/Planet lifesaver, Shop (Jokers/Packs/Vouchers/Tarots/Planets), and Booster Pack opening optimizer.",
+  "description": "Ultra-fast in-game hand, card-order, Joker-order, Boss Blind, Skip Tag, discard, dig-play, Tarot/Planet lifesaver, Shop, and Booster Pack opening optimizer.",
   "prefix": "advisor",
   "main_file": "main.lua",
-  "version": "2.5.0"
+  "version": "2.6.0"
 }

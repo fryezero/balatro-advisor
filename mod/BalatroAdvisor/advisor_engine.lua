@@ -405,8 +405,37 @@ local function winning_conservation_score(res, played_cards, hand_cards, jinfo)
         if jinfo.has_sixth_sense and hpr == 0 and #played_cards == 1 and played_cards[1].base and played_cards[1].base.id == 6 then score = score + 75; tags[#tags + 1] = "6th Sense" end
         if jinfo.has_vampire and (res.enhanced_scored or 0) > 0 then score = score + 20 * res.enhanced_scored end
     end
+
+    -- Boss Blind-aware conservation (The Tooth, The Ox, The Arm)
+    local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+    if bname == "The Tooth" then
+        score = score - 45 * #played_cards
+        if #played_cards <= 2 then tags[#tags + 1] = "saves $ (Tooth)" end
+    elseif bname == "The Ox" then
+        local mph = G.GAME and G.GAME.current_round and G.GAME.current_round.most_played_poker_hand
+        local dollars = (G.GAME and tonumber(G.GAME.dollars)) or 0
+        if mph and res.hand_name == mph and dollars >= 6 then
+            score = score - 250 * math.min(6, math.floor(dollars / 5) + 1)
+        elseif mph and dollars >= 6 then
+            tags[#tags + 1] = "saves $" .. tostring(dollars) .. " (Ox)"
+        end
+    elseif bname == "The Arm" then
+        local hdata = G.GAME and G.GAME.hands and G.GAME.hands[res.hand_name]
+        local lv = (hdata and hdata.level) or 1
+        if lv > 1 then
+            score = score - 90 * (lv - 1)
+        else
+            tags[#tags + 1] = "protects Lv (Arm)"
+        end
+    end
+
     return score, tags
 end
+
+local RARE_MOUTH_HANDS = {
+    ["Full House"] = true, ["Four of a Kind"] = true, ["Straight Flush"] = true,
+    ["Royal Flush"] = true, ["Five of a Kind"] = true, ["Flush House"] = true, ["Flush Five"] = true,
+}
 
 local function scaling_reset_penalty(res, jinfo, needed, hands_left)
     if not jinfo then return 0, nil end
@@ -419,6 +448,31 @@ local function scaling_reset_penalty(res, jinfo, needed, hands_left)
     if jinfo.obelisk_xmult >= 1.6 and would_reset_obelisk(res.hand_name) then
         penalty = penalty + 0.55; warn = "resets Obelisk!"
     end
+
+    -- Boss Blind-aware play penalties (The Ox, The Mouth, The Arm)
+    local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+    if bname == "The Ox" then
+        local mph = G.GAME and G.GAME.current_round and G.GAME.current_round.most_played_poker_hand
+        local dollars = (G.GAME and tonumber(G.GAME.dollars)) or 0
+        if mph and res.hand_name == mph and dollars >= 8 and hands_left >= 2 then
+            penalty = math.min(0.60, penalty + 0.35)
+            warn = warn or ("The Ox: loses $" .. tostring(dollars) .. "!")
+        end
+    elseif bname == "The Mouth" then
+        local only_hand = G.GAME and G.GAME.blind and G.GAME.blind.only_hand
+        if not only_hand and hands_left >= 2 and res.min < needed and RARE_MOUTH_HANDS[res.hand_name] then
+            penalty = math.min(0.55, penalty + 0.30)
+            warn = warn or ("Mouth: hard to repeat " .. res.hand_name)
+        end
+    elseif bname == "The Arm" then
+        local hdata = G.GAME and G.GAME.hands and G.GAME.hands[res.hand_name]
+        local lv = (hdata and hdata.level) or 1
+        if lv >= 3 and hands_left >= 2 and res.min < needed then
+            penalty = math.min(0.45, penalty + 0.12)
+            warn = warn or ("The Arm: -1 Lv to " .. res.hand_name)
+        end
+    end
+
     return penalty, warn
 end
 
@@ -1148,6 +1202,10 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
     if not current_jokers or #current_jokers <= 1 or not best_cards or #best_cards == 0 then
         return nil
     end
+    -- Amber Acorn: never peek/sort face-down Jokers!
+    for _, j in ipairs(current_jokers) do
+        if j.facing == "back" then return nil end
+    end
 
     local base_res = Engine.simulate(best_cards, hand_cards, current_jokers, false, nil, neutral_blind)
     if not base_res then return nil end
@@ -1254,15 +1312,22 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
         if #candidates >= 5 then return end
         local disc_set = {}
         local discards, keeps = {}, {}
-        for _, c in ipairs(disc_list) do
-            if not (c.ability and c.ability.forced_selection) then disc_set[c] = true end
+        for _, c in ipairs(disc_list) do disc_set[c] = true end
+        -- Cerulean Bell: any forced_selection card MUST be included in discards too!
+        for _, c in ipairs(hand_cards) do
+            if c.ability and c.ability.forced_selection then disc_set[c] = true end
         end
         for _, c in ipairs(hand_cards) do
             if disc_set[c] then discards[#discards + 1] = c else keeps[#keeps + 1] = c end
         end
         if #discards == 0 then return end
         if #discards > max_discard then
-            table.sort(discards, function(a, b) return card_hold_value(a, jinfo) < card_hold_value(b, jinfo) end)
+            table.sort(discards, function(a, b)
+                local fa = (a.ability and a.ability.forced_selection) and 1 or 0
+                local fb = (b.ability and b.ability.forced_selection) and 1 or 0
+                if fa ~= fb then return fa > fb end
+                return card_hold_value(a, jinfo) < card_hold_value(b, jinfo)
+            end)
             while #discards > max_discard do
                 keeps[#keeps + 1] = table.remove(discards)
             end
@@ -1400,10 +1465,20 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
         end
     end
 
-    -- 5. Dig 5 weakest cards
+    -- 4c. Boss Blind special discard candidates (The Serpent: discard 1 -> draw 3 = +2 hand size!)
     local sorted_val = {}
     for i, c in ipairs(hand_cards) do sorted_val[i] = c end
     table.sort(sorted_val, function(a, b) return card_hold_value(a, jinfo) > card_hold_value(b, jinfo) end)
+
+    if bname == "The Serpent" and #sorted_val >= 2 then
+        -- Discarding 1 card on The Serpent ALWAYS draws 3 cards (+2 net hand size!)
+        add_discard_list({ sorted_val[#sorted_val] }, "Serpent +2 hand (disc 1)", 0.22)
+        if #sorted_val >= 3 and max_discard >= 2 then
+            add_discard_list({ sorted_val[#sorted_val], sorted_val[#sorted_val - 1] }, "Serpent +1 hand (disc 2)", 0.12)
+        end
+    end
+
+    -- 5. Dig 5 weakest cards
     local k_dig = math.min(max_discard, #hand_cards - 1)
     if k_dig >= 1 then
         local keep = {}
@@ -1414,7 +1489,7 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
     return candidates
 end
 
--- Lean Monte Carlo Discard Evaluator (properly evaluates drawn G.deck cards + fair hidden-card sampling!)
+-- Lean Monte Carlo Discard Evaluator (properly evaluates drawn G.deck cards + fair hidden-card sampling + The Serpent draw-3!)
 function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, needed, hands_left, discards_left)
     if not G.deck or not G.deck.cards or #G.deck.cards == 0 then return nil end
     local deck = G.deck.cards
@@ -1430,6 +1505,8 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
         if c.facing == "back" then has_hand_fd = true; break end
     end
     local pools = has_hand_fd and build_fair_unseen_pools(hand_cards, jinfo) or nil
+    local blind_name = (G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+    local is_serpent = (blind_name == "The Serpent")
 
     local next_discards_left = math.max(0, (discards_left or 1) - 1)
     local is_fatal_hand = (hands_left <= 1 and best_play and best_play.max < needed)
@@ -1444,7 +1521,8 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
     local mail_id = G.GAME and G.GAME.current_round and G.GAME.current_round.mail_card and G.GAME.current_round.mail_card.id
 
     for _, cand in ipairs(candidates) do
-        local k = math.min(#cand.discards, deck_n)
+        -- On The Serpent, ANY discard draws exactly 3 cards!
+        local k = is_serpent and math.min(3, deck_n) or math.min(#cand.discards, deck_n)
         local total_ev, wins, upside_wins, max_seen = 0, 0, 0, 0
         local purple_count, hit_road_jacks, castle_matches, mail_matches = 0, 0, 0, 0
 
@@ -1679,10 +1757,50 @@ function Engine.analyze()
 
     -- 5. Evaluate Dig Play when out of discards or protecting discards (~30 DV.SIM calls max)
     local best_dig = nil
+    local blind_name = (G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
     local protect_discards = (jinfo.has_delayed_grat and discards_used == 0) or jinfo.has_green_joker or jinfo.has_banner
     local pace = needed / math.max(1, hands_left)
-    if not beats_blind and hands_left >= 2 and (discards_left == 0 or protect_discards) and best_play.ev < pace * 0.85 then
+    if not beats_blind and hands_left >= 2 and blind_name ~= "The Hook"
+        and (discards_left == 0 or protect_discards) and best_play.ev < pace * 0.85 then
         best_dig = Engine.evaluate_dig_play(hand_cards, best_play, eval_jokers, jinfo, needed, hands_left)
+    end
+
+    -- 5b. Boss Blind tactical tips (Verdant Leaf, Crimson Heart, Luchador disable!)
+    local boss_tip = nil
+    if not beats_blind and blind_name ~= "" then
+        if jinfo.by_key["j_luchador"] and G.GAME.blind and G.GAME.blind.boss and not G.GAME.blind.disabled then
+            boss_tip = "Luchador: Sell to disable " .. blind_name .. "!"
+        elseif blind_name == "Verdant Leaf" and #eval_jokers >= 1 then
+            -- Find weakest non-Eternal Joker to sell & un-debuff all cards!
+            local best_sell, best_un_ev = nil, best_play.ev
+            for _, j in ipairs(eval_jokers) do
+                if not (j.ability and j.ability.eternal) then
+                    local without = {}
+                    for _, o in ipairs(eval_jokers) do if o ~= j then without[#without + 1] = o end end
+                    -- Simulate with cards un-debuffed (neutral_blind = true simulates no Verdant Leaf debuff!)
+                    local saved_deb = {}
+                    for _, hc in ipairs(hand_cards) do saved_deb[hc] = hc.debuff; hc.debuff = false end
+                    local r = Engine.simulate(best_play.cards, hand_cards, without, false, nil, true)
+                    for hc, d in pairs(saved_deb) do hc.debuff = d end
+                    if r and r.ev > best_un_ev * 1.25 then
+                        best_un_ev = r.ev
+                        best_sell = j
+                    end
+                end
+            end
+            if best_sell then
+                local jn = (best_sell.ability and best_sell.ability.name) or (best_sell.config and best_sell.config.center and best_sell.config.center.name) or "Joker"
+                boss_tip = string.format("Verdant Leaf: Sell %s -> un-debuffs hand (~%s)!", jn, Engine.format_num(best_un_ev))
+            end
+        elseif blind_name == "Crimson Heart" and hands_left >= 2 then
+            for _, j in ipairs(eval_jokers) do
+                if j.debuff then
+                    local jn = (j.ability and j.ability.name) or (j.config and j.config.center and j.config.center.name) or "Joker"
+                    boss_tip = "Crimson Heart disabled " .. jn .. " (next hand rotates it)"
+                    break
+                end
+            end
+        end
     end
 
     -- 6. Decision logic
@@ -1698,7 +1816,14 @@ function Engine.analyze()
     else
         local discard_ev_threshold = 1.25
         local discard_behind_threshold = 1.12
-        if jinfo.has_green_joker then discard_ev_threshold = 1.40; discard_behind_threshold = 1.25 end
+        if blind_name == "The Hook" then
+            -- Playing discards 2 random held cards -> strongly prefer spending discards first!
+            discard_ev_threshold = 1.12; discard_behind_threshold = 1.04
+        elseif blind_name == "The Serpent" then
+            -- Discarding 1 card draws 3 (+2 hand size!) -> huge EV upside!
+            discard_ev_threshold = 1.12; discard_behind_threshold = 1.02
+        end
+        if jinfo.has_green_joker then discard_ev_threshold = math.max(discard_ev_threshold, 1.40); discard_behind_threshold = math.max(discard_behind_threshold, 1.25) end
         if jinfo.has_delayed_grat and discards_used == 0 then
             discard_ev_threshold = math.max(discard_ev_threshold, 1.45)
             discard_behind_threshold = math.max(discard_behind_threshold, 1.25)
@@ -1767,6 +1892,7 @@ function Engine.analyze()
         beats_blind = beats_blind, best_play = best_play,
         joker_opt = joker_opt, card_opt = card_opt,
         best_discard = best_discard, best_dig = best_dig,
+        boss_tip = boss_tip,
     }
 end
 

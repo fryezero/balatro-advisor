@@ -1,18 +1,20 @@
--- Balatro Advisor v2.4 - Steamodded Entry, Async Coroutine Runner, Hand + Consumables + Shop + All Packs HUD
+-- Balatro Advisor v2.6 - Steamodded Entry, Async Coroutine Runner, Hand + Blinds/Tags + Consumables + Shop + All Packs HUD
 
 local mod_path = SMODS.current_mod.path
 local Engine = assert(loadfile(mod_path .. "advisor_engine.lua"))()
 local ShopAdvisor = assert(loadfile(mod_path .. "shop_advisor.lua"))()
 local ConsumableAdvisor = assert(loadfile(mod_path .. "consumable_advisor.lua"))()
 local PackAdvisor = assert(loadfile(mod_path .. "pack_advisor.lua"))()
+local BlindAdvisor = assert(loadfile(mod_path .. "blind_advisor.lua"))()
 
 BALATRO_ADVISOR = {
     engine = Engine,
     shop = ShopAdvisor,
     consumable = ConsumableAdvisor,
     pack = PackAdvisor,
+    blind = BlindAdvisor,
     result = nil,
-    mode = nil, -- "HAND", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
+    mode = nil, -- "HAND", "BLIND_SELECT", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
     collapsed = false,
     last_sig = nil,
     co = nil,
@@ -70,6 +72,10 @@ local function get_active_mode()
     if G.STATE == G.STATES.SELECTING_HAND then
         if G.hand and G.hand.cards and #G.hand.cards > 0 then
             return "HAND"
+        end
+    elseif G.STATE == G.STATES.BLIND_SELECT then
+        if G.GAME and G.GAME.blind_on_deck and G.GAME.round_resets then
+            return "BLIND_SELECT"
         end
     elseif G.STATE == G.STATES.SHOP then
         if (G.shop_jokers and G.shop_jokers.cards)
@@ -142,6 +148,18 @@ local function compute_state_signature(mode)
                     .. ":" .. tostring(c.debuff and 1 or 0)
             end
         end
+    elseif mode == "BLIND_SELECT" then
+        local rr = G.GAME and G.GAME.round_resets
+        parts[#parts + 1] = "BS:"
+            .. tostring(G.GAME and G.GAME.blind_on_deck or "")
+            .. ":" .. tostring(rr and rr.blind_tags and rr.blind_tags.Small or "")
+            .. ":" .. tostring(rr and rr.blind_tags and rr.blind_tags.Big or "")
+            .. ":" .. tostring(rr and rr.blind_choices and rr.blind_choices.Boss or "")
+            .. ":" .. tostring(rr and rr.boss_rerolled and 1 or 0)
+            .. ":" .. tostring(G.GAME and G.GAME.tags and #G.GAME.tags or 0)
+            .. ":" .. tostring(G.GAME and G.GAME.skips or 0)
+            .. ":" .. tostring(G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_directors_cut and 1 or 0)
+            .. ":" .. tostring(G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_retcon and 1 or 0)
     elseif mode == "SHOP" then
         parts[#parts + 1] = "SJ:"
         if G.shop_jokers and G.shop_jokers.cards then
@@ -514,6 +532,68 @@ local function build_pack_hud_definition(res)
     }
 end
 
+local function build_blind_select_hud_definition(res)
+    local header_color = G.C.GREEN
+    if res.action == "SKIP_TAG" then
+        header_color = G.C.ORANGE
+    elseif res.action == "REROLL_BOSS" or res.action == "WARN_BOSS" then
+        header_color = G.C.RED
+    end
+
+    local top_cols = {
+        {
+            n = G.UIT.C,
+            config = { align = "cm", colour = header_color, r = 0.08, padding = 0.045, minw = 4.6 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.headline or "Blind Advisor", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+        {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                colour = G.C.GREY,
+                r = 0.08,
+                padding = 0.045,
+                minw = 0.42,
+                emboss = 0.03,
+                button = "advisor_toggle_collapse",
+                hover = true,
+            },
+            nodes = {
+                { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+
+    local rows = {
+        { n = G.UIT.R, config = { align = "cm", padding = 0.02 }, nodes = top_cols },
+    }
+    if res.subline and res.subline ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.01 },
+            nodes = {
+                { n = G.UIT.T, config = { text = res.subline, scale = 0.24, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+
+    return {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.DYN_UI.BOSS_MAIN,
+            r = 0.12,
+            padding = 0.045,
+            emboss = 0.04,
+        },
+        nodes = rows,
+    }
+end
+
 local function build_hud_definition()
     local res = BALATRO_ADVISOR.result
 
@@ -541,6 +621,9 @@ local function build_hud_definition()
         }
     end
 
+    if res and res.is_blind_select then
+        return build_blind_select_hud_definition(res)
+    end
     if res and res.is_shop then
         return build_shop_hud_definition(res)
     end
@@ -656,8 +739,11 @@ local function build_hud_definition()
             end
         end
 
-        -- Bonus tip line (Joker sort, card order, or non-urgent clutch Tarot option)
+        -- Bonus tip line (Boss tip, Joker sort, card order, or non-urgent clutch Tarot option)
         local tips = {}
+        if res.boss_tip then
+            tips[#tips + 1] = res.boss_tip
+        end
         if cr and res.action ~= "USE_CONSUMABLE" and not cr.is_rng_last_resort then
             local tstr = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
             tips[#tips + 1] = string.format(
@@ -862,6 +948,8 @@ function BALATRO_ADVISOR.render_hud()
     local y_off = 0.42
     if mode == "SHOP" then
         y_off = 0.12
+    elseif mode == "BLIND_SELECT" then
+        y_off = 0.02
     elseif mode == "TAROT_PACK" or mode == "SPECTRAL_PACK" then
         y_off = -0.05
     elseif is_pack_mode(mode) then
@@ -1132,6 +1220,8 @@ function Game:update(dt)
                         end
                     end
                     return res
+                elseif run_mode == "BLIND_SELECT" then
+                    return BlindAdvisor.analyze(Engine, PackAdvisor)
                 elseif run_mode == "SHOP" or run_mode == "BUFFOON_PACK" then
                     return ShopAdvisor.analyze(Engine, run_mode, PackAdvisor)
                 else
@@ -1153,7 +1243,7 @@ function Game:update(dt)
         if not ok then
             BALATRO_ADVISOR.co = nil
             BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
-            sendErrorMessage("BalatroAdvisor v2.4 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            sendErrorMessage("BalatroAdvisor v2.6 coroutine error: " .. tostring(res), "BalatroAdvisor")
             BALATRO_ADVISOR.render_hud()
         elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
             BALATRO_ADVISOR.co = nil
@@ -1173,4 +1263,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v2.5 loaded (Hand + Face-Down Fair Engine + Consumables + Shop + All Packs)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v2.6 loaded (Hand + Boss Blinds + Tags + Consumables + Shop + All Packs)!", "BalatroAdvisor")
