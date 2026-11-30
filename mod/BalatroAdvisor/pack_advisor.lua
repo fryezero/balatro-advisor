@@ -133,8 +133,7 @@ function PackAdvisor.get_build_profile(Engine)
 end
 
 -- Score how good a playing card is to UPGRADE/KEEP/COPY in the player's build
-local function playing_card_build_score(card, prof)
-    if not card or card.facing == "back" then return -10 end
+local function build_score_raw(card, prof)
     local s = 0
     local eff = card.ability and card.ability.effect
     local r = card.base and card.base.id or 0
@@ -181,6 +180,11 @@ local function playing_card_build_score(card, prof)
 
     s = s + ((card.base and card.base.nominal) or 0) * 0.6
     return s
+end
+
+local function playing_card_build_score(card, prof)
+    if not card or card.facing == "back" then return -10 end
+    return build_score_raw(card, prof)
 end
 
 -- Helper: pick best upgrade targets in G.hand.cards for a given enhancement/seal/tarot
@@ -344,13 +348,10 @@ end
 -- ============================================================
 -- 3. ARCANA & SPECTRAL PACKS (Tarots & Spectrals with Hand Targets!)
 -- ============================================================
-local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spectral)
-    local hand_cards = (G.hand and G.hand.cards) or {}
-    local cfg = Engine.get_config and Engine.get_config() or {}
-    local is_endless = (cfg.goal_mode == "ENDLESS")
-    local best = nil
-
-    for _, c in ipairs(pack_cards) do
+-- Long-term (deck/build) value of one Tarot or Spectral card, with the hand cards it should target.
+-- Used for Arcana/Spectral pack picks and for consumables already held.
+local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral, is_endless)
+    do
         local key = card_key(c)
         local score = 10
         local note = ""
@@ -516,6 +517,18 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
             elseif key == "c_death" or key == "c_hanged_man" or key == "c_chariot" or key == "c_justice" then score = score + 14 end
         end
 
+        return score, note, targets, is_death
+    end
+end
+
+local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spectral)
+    local hand_cards = (G.hand and G.hand.cards) or {}
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
+    local best = nil
+
+    for _, c in ipairs(pack_cards) do
+        local score, note, targets, is_death = score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral, is_endless)
         if not best or score > best.score then
             best = { card = c, score = score, note = note, targets = targets, is_death = is_death }
         end
@@ -548,6 +561,223 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
         pick_card = best.card,
         targets = best.targets,
         is_death = best.is_death,
+    }
+end
+
+-- ============================================================
+-- 5. HELD CONSUMABLES: use now to improve the deck?
+-- ============================================================
+-- A consumable sitting in a slot does nothing and blocks new ones, so the default is "use it as soon
+-- as it has a good target". This returns the best held card to use right now, or nil to keep holding.
+-- `opts.protect` is a set of hand cards that must not be destroyed or changed (the current best play).
+
+-- Cards that need no hand targets
+local HELD_FREE_USE = {
+    c_hermit = true, c_temperance = true, c_emperor = true, c_high_priestess = true, c_judgement = true,
+    c_wheel_of_fortune = true, c_fool = true, c_black_hole = true, c_soul = true,
+}
+-- Cards that only add to their target, so any hand card may be chosen
+local HELD_ADDITIVE = {
+    c_justice = "enhance", c_empress = "enhance", c_heirophant = "enhance", c_magician = "enhance",
+    c_devil = "enhance", c_chariot = "enhance",
+    c_deja_vu = "seal", c_trance = "seal", c_talisman = "seal", c_medium = "seal_any",
+    c_aura = "edition", c_cryptid = "copy",
+}
+local HELD_SUIT = { c_star = "Diamonds", c_moon = "Clubs", c_sun = "Hearts", c_world = "Spades" }
+local SUIT_JOKERS = {
+    Hearts = { "j_bloodstone", "j_lusty_joker" }, Spades = { "j_arrowhead", "j_wrathful_joker" },
+    Clubs = { "j_onyx_agate", "j_gluttenous_joker", "j_blackboard" }, Diamonds = { "j_rough_gem", "j_greedy_joker" },
+}
+
+local function is_unenhanced(card)
+    local eff = card.ability and card.ability.effect
+    return not eff or eff == "" or eff == "Base"
+end
+
+function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
+    if not G or not G.consumeables or not G.consumeables.cards or #G.consumeables.cards == 0 then return nil end
+    opts = opts or {}
+    local protect = opts.protect or {}
+    local held = G.consumeables.cards
+    local prof = PackAdvisor.get_build_profile(Engine)
+    local ji = prof.jinfo
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
+
+    -- Perkeo copies a held consumable when leaving the shop: always keep one for it
+    if ji.by_key["j_perkeo"] and #held <= 1 then return nil end
+
+    local visible, alterable = {}, {}
+    for _, c in ipairs(hand_cards or {}) do
+        if c.facing ~= "back" then
+            visible[#visible + 1] = c
+            if not protect[c] then alterable[#alterable + 1] = c end
+        end
+    end
+
+    -- How good is a card relative to the rest of the deck? (quantiles of the build score)
+    local deck_scores = {}
+    for _, pc in ipairs(G.playing_cards or {}) do deck_scores[#deck_scores + 1] = build_score_raw(pc, prof) end
+    table.sort(deck_scores)
+    local function quantile(p)
+        if #deck_scores == 0 then return 0 end
+        return deck_scores[math.max(1, math.min(#deck_scores, math.ceil(p * #deck_scores)))]
+    end
+    local q30, q50, q60, q75 = quantile(0.30), quantile(0.50), quantile(0.60), quantile(0.75)
+
+    local flush_build = prof.primary_hand:find("Flush") ~= nil
+    local function suit_matters(suit)
+        if flush_build or (prof.suit_counts[suit] or 0) >= 16 then return true end
+        for _, k in ipairs(SUIT_JOKERS[suit] or {}) do
+            if ji.by_key[k] then return true end
+        end
+        return false
+    end
+
+    local has_observatory = G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory
+    local best = nil
+
+    for _, c in ipairs(held) do
+        if not c.debuff and c.facing ~= "back" then
+            local key = card_key(c)
+            local set = c.ability and c.ability.set
+            local score, note, targets, is_death = 0, "", {}, false
+            local ok = false
+
+            -- Using a card frees its own slot (a Negative one takes its extra slot with it)
+            local own_slot = (c.edition and c.edition.negative) and 0 or 1
+            local saved_free = prof.free_cons_slots
+            prof.free_cons_slots = saved_free + own_slot
+
+            if set == "Planet" then
+                local ht = c.ability.consumeable and c.ability.consumeable.hand_type
+                if ht and not has_observatory then
+                    ok = true
+                    score = (ht == prof.primary_hand) and 70 or 50
+                    note = "Level up " .. ht .. "; holding it gains nothing"
+                end
+            elseif HELD_FREE_USE[key] then
+                score, note = score_tarot_or_spectral(Engine, c, prof, visible, set == "Spectral", is_endless)
+                if key == "c_hermit" then
+                    ok = prof.dollars >= 20
+                    note = "+$20, the most it can give; earns interest sooner"
+                elseif key == "c_temperance" then
+                    ok = prof.total_joker_sell >= 10
+                elseif key == "c_emperor" or key == "c_high_priestess" then
+                    ok = prof.free_cons_slots >= 2
+                elseif key == "c_judgement" or key == "c_soul" then
+                    ok = prof.free_joker_slots > 0
+                elseif key == "c_wheel_of_fortune" then
+                    ok = prof.uneditioned_jokers > 0
+                    note = "1-in-4 Joker edition; nothing to wait for"
+                elseif key == "c_fool" then
+                    local last = G.GAME and G.GAME.last_tarot_planet
+                    ok = last ~= nil and last ~= "" and last ~= "c_fool"
+                else
+                    ok = true
+                end
+                if ok then score = math.max(score, 40) end
+            elseif HELD_ADDITIVE[key] then
+                local kind = HELD_ADDITIVE[key]
+                score, note, targets = score_tarot_or_spectral(Engine, c, prof, visible, set == "Spectral", is_endless)
+                local floor = (kind == "copy" and q75) or (kind == "seal" and q60) or q50
+                local kept = {}
+                for _, tc in ipairs(targets) do
+                    local good = build_score_raw(tc, prof) >= floor
+                    if kind == "enhance" then good = good and is_unenhanced(tc)
+                    elseif kind == "seal" then good = good and not tc.seal
+                    elseif kind == "seal_any" then good = not tc.seal
+                    elseif kind == "edition" then good = good and not tc.edition end
+                    if good then kept[#kept + 1] = tc end
+                end
+                targets = kept
+                ok = #targets > 0
+            elseif HELD_SUIT[key] then
+                local suit = HELD_SUIT[key]
+                -- The deck's biggest suit, counting ties (a fresh deck has no single dominant suit)
+                local is_top_suit = suit == prof.dom_suit
+                    or (prof.suit_counts[suit] or 0) >= (prof.suit_counts[prof.dom_suit] or 0)
+                if is_top_suit and suit_matters(suit) then
+                    score, note, targets = score_tarot_or_spectral(Engine, c, prof, alterable, false, is_endless)
+                    ok = #targets > 0
+                end
+            elseif key == "c_lovers" then
+                -- Wild only helps a suit build, and only on a card that is not already in suit
+                if flush_build then
+                    local pick, pick_s = nil, nil
+                    for _, tc in ipairs(alterable) do
+                        local s = build_score_raw(tc, prof)
+                        if is_unenhanced(tc) and tc.base and tc.base.suit ~= prof.dom_suit and (not pick or s > pick_s) then
+                            pick, pick_s = tc, s
+                        end
+                    end
+                    if pick then
+                        ok, score, note, targets = true, 45, "Wild: fits a flush of any suit", { pick }
+                    end
+                end
+            elseif key == "c_tower" then
+                if ji.by_key["j_stone"] then
+                    score, note, targets = score_tarot_or_spectral(Engine, c, prof, alterable, false, is_endless)
+                    local kept = {}
+                    for _, tc in ipairs(targets) do
+                        if is_unenhanced(tc) and build_score_raw(tc, prof) <= q30 then kept[#kept + 1] = tc end
+                    end
+                    targets = kept
+                    ok = #targets > 0
+                end
+            elseif key == "c_strength" then
+                score, note, targets = score_tarot_or_spectral(Engine, c, prof, alterable, false, is_endless)
+                local kept = {}
+                for _, tc in ipairs(targets) do
+                    local r = tc.base and tc.base.id or 0
+                    local nr = (r >= 14) and 2 or (r + 1)
+                    local joins_bigger = (prof.rank_counts[nr] or 0) >= (prof.rank_counts[r] or 0)
+                    local synergy = (nr == 13 and (ji.has_baron or ji.by_key["j_triboulet"]))
+                        or (nr == 12 and (ji.has_shoot_the_moon or ji.by_key["j_triboulet"]))
+                    if r > 0 and (joins_bigger or synergy) then kept[#kept + 1] = tc end
+                end
+                targets = kept
+                ok = #targets > 0
+            elseif key == "c_death" then
+                local src = pick_hand_targets(visible, prof, 1, "best")[1]
+                local vic = pick_hand_targets(alterable, prof, 1, "weakest")[1]
+                if src and vic and src ~= vic then
+                    local ss, vs = build_score_raw(src, prof), build_score_raw(vic, prof)
+                    if ss >= q60 and ss - vs >= 12 then
+                        ok, is_death = true, true
+                        targets = { vic, src } -- LEFT = victim, RIGHT = source
+                        score = 78 + math.min(30, ss * 0.4)
+                        note = "Turn " .. Engine.format_cards({ vic }) .. " into a copy of " .. Engine.format_cards({ src })
+                    end
+                end
+            elseif key == "c_hanged_man" then
+                local weakest = pick_hand_targets(alterable, prof, 2, "weakest")
+                for _, tc in ipairs(weakest) do
+                    if build_score_raw(tc, prof) <= q30 and prof.deck_size - #targets > 30 then targets[#targets + 1] = tc end
+                end
+                if #targets > 0 then
+                    ok = true
+                    score = 68 + (ji.by_key["j_erosion"] and 25 or 0)
+                    note = "Destroy " .. #targets .. " weak card" .. (#targets > 1 and "s" or "") .. " to thin the deck"
+                end
+            end
+
+            prof.free_cons_slots = saved_free
+
+            if ok and (not best or score > best.score) then
+                best = {
+                    consumable = c, name = card_name(c), key = key, targets = targets, note = note,
+                    is_death = is_death, score = score,
+                }
+            end
+        end
+    end
+
+    if not best then return nil end
+    return {
+        consumable = best.consumable, name = best.name, key = best.key, targets = best.targets,
+        note = best.note, is_death = best.is_death, value = best.score,
+        deck_improve = true, urgent = false,
     }
 end
 

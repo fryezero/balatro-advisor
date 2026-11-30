@@ -783,7 +783,10 @@ local function build_hud_definition()
         if res.boss_tip then
             tips[#tips + 1] = res.boss_tip
         end
-        if cr and res.action ~= "USE_CONSUMABLE" and not cr.is_rng_last_resort then
+        if cr and cr.deck_improve then
+            local tstr = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
+            tips[#tips + 1] = string.format("Deck upgrade: use %s%s (%s)", cr.name, tstr, cr.note or "use now")
+        elseif cr and res.action ~= "USE_CONSUMABLE" and not cr.is_rng_last_resort then
             local tstr = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
             tips[#tips + 1] = string.format(
                 "Tarot option: %s%s -> %s (%s)",
@@ -1273,10 +1276,14 @@ G.FUNCS.advisor_sort_jokers = function(e)
     if not res or not res.joker_opt or not res.joker_opt.order or not G.jokers then return end
     if #res.joker_opt.order ~= #G.jokers.cards then return end
 
+    -- Only apply an exact permutation of the current Jokers: an order that repeats or omits a
+    -- Joker would silently remove one from play.
     local present = {}
     for _, j in ipairs(G.jokers.cards) do present[j] = true end
+    local seen = {}
     for _, j in ipairs(res.joker_opt.order) do
-        if not present[j] then return end
+        if not present[j] or seen[j] then return end
+        seen[j] = true
     end
 
     for i, j in ipairs(res.joker_opt.order) do
@@ -1402,8 +1409,8 @@ function Game:update(dt)
             BALATRO_ADVISOR.co = coroutine.create(function()
                 if run_mode == "HAND" then
                     local res = Engine.analyze()
-                    if res and not res.beats_blind and res.best_play
-                        and G.consumeables and G.consumeables.cards and #G.consumeables.cards > 0 then
+                    local has_cons = G.consumeables and G.consumeables.cards and #G.consumeables.cards > 0
+                    if res and not res.beats_blind and res.best_play and has_cons then
                         local eval_jokers = (res.joker_opt and res.joker_opt.order) or (G.jokers and G.jokers.cards) or {}
                         local cr = ConsumableAdvisor.analyze(
                             Engine,
@@ -1420,6 +1427,13 @@ function Game:update(dt)
                                 res.action = "USE_CONSUMABLE"
                             end
                         end
+                    end
+                    -- No survival use found: is a held Tarot/Planet/Spectral worth using now to
+                    -- improve the deck for the rest of the run?
+                    if res and res.best_play and has_cons and not res.cons_rec then
+                        local protect = {}
+                        for _, c in ipairs(res.best_play.cards or {}) do protect[c] = true end
+                        res.cons_rec = PackAdvisor.analyze_held_consumables(Engine, G.hand.cards, { protect = protect })
                     end
                     return res
                 elseif run_mode == "BLIND_SELECT" then

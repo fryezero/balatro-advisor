@@ -1440,10 +1440,16 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
             if k == "j_blueprint" then
                 local bp = best_order[bp_i]
                 for target_slot = 1, n - 1 do
-                    if target_slot ~= bp_i then
-                        local cand = {}
-                        for i, j in ipairs(best_order) do cand[i] = j end
-                        table.remove(cand, bp_i)
+                    -- best_order is replaced whenever a candidate wins, so Blueprint's slot must be
+                    -- looked up again each time. Removing by the stale bp_i dropped a different Joker
+                    -- and left Blueprint in the list twice.
+                    local cand, cur_i = {}, nil
+                    for i, j in ipairs(best_order) do
+                        cand[i] = j
+                        if j == bp then cur_i = i end
+                    end
+                    if cur_i and target_slot ~= cur_i then
+                        table.remove(cand, cur_i)
                         table.insert(cand, target_slot, bp)
                         test_order(cand)
                     end

@@ -537,6 +537,11 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     local kc_status, boss_target, est_round = compute_kill_clock(base_score, ante)
     local missing = detect_missing_pillars(current_jokers)
     local econ_tarot_tip = (not is_pack) and check_shop_econ_tarot(dollars, current_jokers) or nil
+    -- No hand in the shop, so only cards that need no targets (Planets, Emperor, Judgement...) qualify
+    if not econ_tarot_tip and not is_pack and PackAdvisor and PackAdvisor.analyze_held_consumables then
+        local held = PackAdvisor.analyze_held_consumables(Engine, {}, {})
+        if held then econ_tarot_tip = string.format("Use held %s now (%s)", held.name, held.note) end
+    end
 
     -- Rank sellable current Jokers by strategic value so we only simulate swapping the 2 weakest!
     local sellable = {}
