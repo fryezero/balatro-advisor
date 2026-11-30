@@ -1,6 +1,6 @@
 # Balatro Advisor
 
-An ultra-fast, zero-stutter in-game Steamodded advisor for **Balatro** that recommends optimal plays, played card order, Joker order, discards, dig-plays, clutch Tarot/Planet/Spectral uses, Shop buy/sell/swap decisions, and picks for all 5 Booster Pack types—without leaving the game.
+An in-game Steamodded advisor for **Balatro**. It recommends what to play and discard, played-card and Joker order, Tarot/Planet/Spectral uses, Shop buy/sell/swap/reroll decisions and Booster Pack picks, without leaving the game. Every recommendation comes from its own tested scoring engine and is measured by an autopilot harness that plays thousands of full runs.
 
 > **Using an AI coding agent on another computer?** Just point it to this repo:
 > *"Install the Balatro Advisor mod from `https://github.com/fryezero/balatro-advisor` and verify it loads."*
@@ -10,15 +10,27 @@ An ultra-fast, zero-stutter in-game Steamodded advisor for **Balatro** that reco
 
 ## Features
 
-- **Hybrid Native `FastSim` + `DV.SIM` Verification (20–50x Faster):** Compiles flat numeric card/Joker snapshots once per turn (zero `deep_copy` overhead), computes **exact mathematical RNG EV** (Lucky 1/5 & 1/15, Bloodstone 1/2, Misprint, Oops! All 6s, Glass break risk), runs exhaustive play search across all `≤218` subsets, and verifies the top 3 finalists with `DV.SIM` for 100% accuracy (and still works even if `DVPreview` is uninstalled!).
-- **Safe-to-Farm Pre-Win Engine:** When your hand already guarantees beating the blind, checks risk-free pre-win farms—free discards (**Burnt Joker**, **Mail-In Rebate**, **Trading Card**, **Purple Seals**, **Faceless**) and safe scaling plays (**DNA**, **Sixth Sense**, **Vagabond**, **Gold Seals**)—while verifying 100% that your remaining cards still beat the blind.
-- **Blueprint & Brainstorm Phase Micro-Swapping:** 1-click `[3]` phase swaps to copy **Burglar / Certificate / Marble / Riff-Raff** on Blind Enter, **Burnt Joker / Mail-In** on Discards, **DNA** on First Hand, optimal **Triggers vs xMult** on Scoring, **Mime** on winning hands with Gold/Blue Seals, and **Perkeo** leaving the Shop.
-- **Multi-Discard Expectimax & Exact Hypergeometric Out Solver:** 40–60 sample `FastSim` discard simulations + exact hypergeometric multi-discard cumulative probabilities (`discards_left >= 2`) + survival-first `MUST DIG` on fatal final hands.
-- **Multi-Consumable Combo Chains, Observatory & Slot Hygiene:** Detects 2-consumable winning chains (`Justice + Chariot`, `Planet + Justice`, etc.), protects **Observatory** `1.5x` Planets, warns when consumable slots are full before Purple/Blue Seals, and times **Hermit / Temperance / Fool**.
-- **Shop Reroll Optimizer, Kill-Clock Forecast & Missing-Pillar Brain:** Compares your deck's real average round output against the upcoming Boss (`AHEAD` / `ON PACE` / `BEHIND`), scores Shop Jokers/Packs/Vouchers by missing pillars (Chips / +Mult / xMult / Retriggers / Econ), and tells you **when to reroll** with your exact cash floor (`$25` / `$50` / `$100` / Vagabond / Bull / Bootstraps).
-- **All 5 Booster Packs + All 24 Skip Tags + All 28 Boss Blinds:** Full Arcana, Celestial, Spectral, Standard, and Buffoon Pack advisors, Blind Select Tag Skip vs Play + Boss Threat/Reroll advisor, full Boss Blind strategy (The Serpent `+2` hand size, The Ox, The Arm, The Tooth, The Mouth, The Hook, Cerulean Bell, Amber Acorn, Verdant Leaf, Crimson Heart), and 100% fair face-down inference (The Mark / The House / The Wheel / The Fish).
-- **Ante 8 Win vs Endless Mode & Instant Calculator Toggle:** Press **`[M]`** to switch **Ante 8 Win** ↔ **Endless High-Score** mode, **`[P]`** to toggle the live score calculator (`DVPreview`) on/off anytime, and configure everything in **Mods → Balatro Advisor → Config**.
-- **Zero-Stutter Performance & Never Auto-Spends:** Cooperative async coroutine capped at `2.5 ms/frame`. Every button highlights/orders cards for you so you always click Balatro's native buttons.
+- **Its own scoring engine (`FastSim`), checked against the real game.** A native scorer for every vanilla Joker, enhancement, edition, seal and Boss Blind effect, including the awkward ones: Vampire and Midas Mask rewriting cards before they score, Space Joker level-ups, money earned mid-hand feeding Bull and Bootstraps, The Hook's random discards, Obelisk, Hiker, DNA and more. Measured on thousands of real hands it disagrees with the game on about 1 hand in 1,000 (Divvy's Preview: about 1 in 100), so the advisor now trusts it for all vanilla Jokers and only falls back to `DV.SIM` when a modded Joker is in play.
+- **Plays for the round, not the hand.** Every option is judged by the estimated chance of clearing the blind (shown in the panel), using sampled future hands from your actual deck. Unwanted cards are thrown in with a small hand to draw replacements, and The Mouth is planned for: it will not open with a hand type it cannot make again.
+- **Shop decisions tied to survival.** Each Joker lineup is judged by its chance to clear the coming Boss and the two after it, simulated with the Boss's own effect where that is possible (suit and face-card debuffs, The Flint, The Arm, The Hook, The Needle, The Water). Cash is held for interest while the run is safe and spent when it is not.
+- **Uses Tarots, Planets and Spectrals to build the deck,** not only to survive: as soon as a card has a worthwhile target it is recommended, with the targets, via `[4]`.
+- **Safe-to-Farm Pre-Win Engine:** when your hand already beats the blind, checks risk-free farms first (**Burnt Joker**, **Mail-In Rebate**, **Trading Card**, **Purple Seals**, **Faceless**, **DNA**, **Sixth Sense**, **Vagabond**, **Gold Seals**).
+- **Blueprint & Brainstorm phase swaps,** Joker ordering (it keeps Ceremonial Dagger away from Jokers you want to keep), played-card ordering, all 5 Booster Pack types, all Skip Tags and all Boss Blinds.
+- **Ante 8 Win vs Endless Mode & calculator toggle:** **`[M]`** switches strategy mode, **`[P]`** toggles the live score preview (`DVPreview`), and everything is configurable in **Mods → Balatro Advisor → Config**.
+- **No stutter, never spends for you.** Analysis runs in slices of `2.5 ms` per frame, and every button only highlights or orders cards: you always click Balatro's own buttons.
+
+### How good is it?
+
+Measured with the autopilot harness in [`harness/`](harness/README.md), which plays full seeded runs doing exactly what the advisor says (Red Deck, White Stake, 400 runs per version, same seeds):
+
+| Version | Runs won | Blinds passed (of 24) | Hands mis-scored by FastSim |
+|---|---|---|---|
+| v3.0.0 | 44.5% (178 of 400) | 18.2 | 10.2% |
+| **v3.1.0** | **70.5% (282 of 400)** | **21.2** | **under 0.1%** |
+
+Those 400 seeds were not used while developing v3.1. On the 200 seeds that were, the result is the same (71% vs 42%). With 400 runs the win rate is known to about ±5 points.
+
+Following the advisor is not a guaranteed win, and these numbers are for an autopilot that plays every recommendation blindly.
 
 ---
 
@@ -88,13 +100,16 @@ git pull; powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -OnlyMo
 mod/BalatroAdvisor/
 ├── BalatroAdvisor.json      # Steamodded mod manifest
 ├── config.lua               # Persistent user config (Ante8/Endless, Safe-Farm, BP Micro)
-├── main.lua                 # HUD, hotkeys, Config UI, cooperative async coroutine runner
-├── fast_sim.lua             # Zero-allocation native LuaJIT scorer with exact RNG EV
-├── advisor_engine.lua       # Hybrid FastSim+DV.SIM engine, Safe-to-Farm, BP Micro, Expectimax & Bosses
-├── blind_advisor.lua        # Blind Select Skip Tag vs Play, Boss Threat/Reroll & Blind-Enter BP Micro
-├── consumable_advisor.lua   # 1 & 2-card Consumable combos, Observatory protection & slot hygiene
-├── shop_advisor.lua         # Shop Reroll optimizer, Kill-Clock forecast, Missing-Pillar & Buffoon Pack
-└── pack_advisor.lua         # Arcana, Celestial, Spectral & Standard Pack opening advisor
+├── main.lua                 # HUD, hotkeys, Config UI, background analysis runner
+├── fast_sim.lua             # The scoring engine: every vanilla Joker, card effect and Boss Blind
+├── advisor_engine.lua       # Play/discard decisions, round solver, Joker ordering, The Mouth planning
+├── blind_advisor.lua        # Blind Select: Skip Tag vs Play, Boss threat, Joker order before a blind
+├── consumable_advisor.lua   # Tarot/Planet/Spectral uses that save the current hand
+├── shop_advisor.lua         # Shop: Joker value by chance to clear coming Bosses, saving, rerolls
+└── pack_advisor.lua         # Booster packs, and held consumables worth using to improve the deck
+
+tests/                       # Logic tests that run without the game (needs LuaJIT): tests/run.sh
+harness/                     # Autopilot that plays seeded runs to measure changes: harness/README.md
 
 scripts/
 ├── install.sh               # macOS & Linux/Steam Deck one-command installer
@@ -106,13 +121,26 @@ patches/
 └── smods-utils-nil-hole.patch
 ```
 
+## Development
+
+```bash
+brew install luajit
+tests/run.sh                                  # scoring, round solver, hand and shop decisions; no game needed
+harness/run.sh --runs 200 --label my-change   # plays 200 seeded runs on autopilot in a sandbox
+harness/summarize.py harness/results/base.jsonl harness/results/my-change.jsonl
+```
+
+The scoring tests pin behaviour that was checked against the game's own source or against scores the
+game actually produced. The harness never touches your real save, profile or Steam account; see
+[harness/README.md](harness/README.md).
+
 ---
 
 ## Troubleshooting
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v3.0 loaded (FastSim + Safe-Farm + BP Micro + Kill Clock + Bosses + Tags + All Packs)!
+  Balatro Advisor v3.1 loaded (FastSim scoring + round solver + boss-clear shop model)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

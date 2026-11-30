@@ -1,12 +1,43 @@
--- Balatro Advisor v3.0 - Superhuman Hybrid Strategy Engine
--- Combines FastSim (20-50x faster zero-allocation LuaJIT scorer with true RNG EV) +
--- DV.SIM top-finalist verification, exhaustive play search, exact hypergeometric multi-discard
--- expectimax, Safe-to-Farm pre-win optimization, Blueprint/Brainstorm phase micro-swapping,
--- full 28-Boss-Blind strategy, and fair face-down hidden-card inference (<2.5ms/frame budget).
+-- Balatro Advisor v3.1 - decision engine
+-- Play/discard choices for the current hand, the round solver (chance of clearing the blind), Joker and
+-- card ordering, Safe-to-Farm, Blueprint/Brainstorm phase swaps and Boss Blind handling. Scores come
+-- from FastSim; Divvy's simulator is only used when a modded Joker is in the lineup.
 
 local Engine = {}
 local FastSim = nil
 local Config = { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
+
+-- The advisor's own random numbers for its sampling. Seeded from the game state before every
+-- analysis, so the same situation always produces the same advice (math.random is shared with the
+-- game's visual effects and would make recommendations flicker between identical states).
+local rng_state = 1
+function Engine.reseed()
+    local h = 7
+    local function mix(v)
+        local s = tostring(v)
+        for i = 1, #s do h = (h * 31 + s:byte(i)) % 2147483629 end
+    end
+    if G and G.GAME then
+        local cr = G.GAME.current_round or {}
+        mix(G.GAME.pseudorandom and G.GAME.pseudorandom.seed or "")
+        mix(G.GAME.round or 0); mix(G.GAME.chips or 0); mix(G.GAME.dollars or 0)
+        mix(cr.hands_left or 0); mix(cr.discards_left or 0); mix(cr.reroll_cost or 0)
+        mix(G.deck and G.deck.cards and #G.deck.cards or 0)
+        mix(G.hand and G.hand.cards and #G.hand.cards or 0)
+        mix(G.jokers and G.jokers.cards and #G.jokers.cards or 0)
+        mix(G.consumeables and G.consumeables.cards and #G.consumeables.cards or 0)
+    end
+    rng_state = (h % 2147483646) + 1
+end
+-- Same call shapes as Engine.random(n) and Engine.random(a, b)
+function Engine.random(a, b)
+    rng_state = (rng_state * 48271) % 2147483647
+    local u = (rng_state - 1) / 2147483646
+    if not a then return u end
+    if not b then a, b = 1, a end
+    local v = a + math.floor(u * (b - a + 1))
+    return (v > b) and b or v
+end
 
 function Engine.set_fast_sim(fs)
     FastSim = fs
@@ -217,7 +248,8 @@ local function would_reset_obelisk(hand_name)
 end
 
 -- Fast zero-allocation simulation via FastSim (20-50x faster than DV.SIM, with exact RNG EV!)
-function Engine.simulate_fast(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind, env_cache, card_cache)
+-- unknown_held: how many face-down cards are also held (their suits and ranks are not known)
+function Engine.simulate_fast(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind, env_cache, card_cache, unknown_held)
     if not FastSim then
         return Engine.simulate(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind)
     end
@@ -255,12 +287,18 @@ function Engine.simulate_fast(played_cards, all_hand_cards, jokers_order, custom
         end
     end
 
-    return FastSim.eval(comp_played, comp_held, env)
+    return FastSim.eval(comp_played, comp_held, env, unknown_held)
 end
 
 -- Safe, side-effect-free wrapper around DV.SIM.run() (falls back to FastSim if DVPreview is absent;
 -- blends FastSim's true mathematical RNG EV when DV.SIM has min ~= max so Lucky/Bloodstone aren't biased!)
+-- Scores one play. FastSim is used whenever it models every Joker in the lineup: measured against
+-- real game results it is the more accurate of the two (and far faster). Divvy's simulator is kept
+-- for lineups that include modded Jokers FastSim does not know.
 function Engine.simulate(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind)
+    if FastSim and (not DV or not DV.SIM or not DV.SIM.run or Config.prefer_dv ~= true and FastSim.covers(jokers_order or (G.jokers and G.jokers.cards))) then
+        return Engine.simulate_fast(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind)
+    end
     if not DV or not DV.SIM or not DV.SIM.run then
         return Engine.simulate_fast(played_cards, all_hand_cards, jokers_order, custom_order, discards_left_override, neutral_blind)
     end
@@ -649,6 +687,59 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
             end
         else
             face_downs[#face_downs + 1] = c
+        end
+    end
+
+    -- The Mouth, once locked to a hand type, scores nothing else. The strongest-first search below can
+    -- fill its quota with hands that are now worth zero (it never offers a plain Pair when a Full House
+    -- is there), so put the simple ways to make the locked type in first.
+    do
+        local bl = G and G.GAME and G.GAME.blind
+        local lock = bl and not bl.disabled and bl.name == "The Mouth" and bl.only_hand
+        if lock then
+            local groups = {}
+            for r, cards in pairs(by_rank) do groups[#groups + 1] = { r = r, cards = cards } end
+            table.sort(groups, function(a, b) return a.r > b.r end)
+            local function with_at_least(n)
+                local out = {}
+                for _, g in ipairs(groups) do
+                    if #g.cards >= n then out[#out + 1] = g end
+                end
+                return out
+            end
+            if lock == "High Card" then
+                if groups[1] then add_cand({ groups[1].cards[1] }) end
+            elseif lock == "Pair" then
+                for i, g in ipairs(with_at_least(2)) do
+                    if i > 2 then break end
+                    add_cand({ g.cards[1], g.cards[2] })
+                    if g.cards[3] then
+                        add_cand({ g.cards[1], g.cards[3] })
+                        add_cand({ g.cards[2], g.cards[3] })
+                    end
+                end
+            elseif lock == "Two Pair" then
+                local ps = with_at_least(2)
+                if ps[2] then add_cand({ ps[1].cards[1], ps[1].cards[2], ps[2].cards[1], ps[2].cards[2] }) end
+                if ps[3] then add_cand({ ps[1].cards[1], ps[1].cards[2], ps[3].cards[1], ps[3].cards[2] }) end
+            elseif lock == "Three of a Kind" then
+                local ts = with_at_least(3)
+                if ts[1] then add_cand({ ts[1].cards[1], ts[1].cards[2], ts[1].cards[3] }) end
+            elseif lock == "Four of a Kind" then
+                local qs = with_at_least(4)
+                if qs[1] then add_cand({ qs[1].cards[1], qs[1].cards[2], qs[1].cards[3], qs[1].cards[4] }) end
+            elseif lock == "Full House" then
+                local ts, ps = with_at_least(3), with_at_least(2)
+                for _, tg in ipairs(ts) do
+                    for _, pg in ipairs(ps) do
+                        if pg ~= tg then
+                            add_cand({ tg.cards[1], tg.cards[2], tg.cards[3], pg.cards[1], pg.cards[2] })
+                            break
+                        end
+                    end
+                    break
+                end
+            end
         end
     end
 
@@ -1053,7 +1144,7 @@ local function sample_fair_hidden_map(target_fds, pools, used_map)
         local n = #plist
         if n > 0 then
             for _ = 1, 12 do
-                local cand = plist[math.random(1, n)]
+                local cand = plist[Engine.random(1, n)]
                 if not used[cand] then picked = cand; break end
             end
             if not picked then
@@ -1205,8 +1296,8 @@ function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, need
     local ccache = card_cache or {}
 
     local candidates
-    if use_fast and not ultra_fast and not allow_face_down and #visible_only_hand <= 8 and #visible_only_hand >= 1 then
-        -- Exhaustive search across ALL <= 218 visible subsets via FastSim (<1.2ms!) + face-down candidates!
+    if use_fast and not ultra_fast and not allow_face_down and #visible_only_hand <= 9 and #visible_only_hand >= 1 then
+        -- Exhaustive search across every visible subset (218 for 8 cards, 381 for 9) + face-down candidates
         candidates = generate_exhaustive_subsets(visible_only_hand, max_select, forced)
         if face_down_count > 0 then
             local smart_fd = Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, false, false)
@@ -1223,7 +1314,9 @@ function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, need
     local pools = (not allow_face_down and face_down_count > 0) and build_fair_unseen_pools(hand_cards, jinfo) or nil
     local best_res, best_cards = nil, nil
     -- Keep top 3 finalists for exact DV.SIM verification when not ultra_fast!
-    local finalists = (not ultra_fast and use_fast and DV and DV.SIM and DV.SIM.run) and {} or nil
+    local need_dv = DV and DV.SIM and DV.SIM.run
+        and (Config.prefer_dv == true or not (FastSim and FastSim.covers(jokers_order or (G.jokers and G.jokers.cards))))
+    local finalists = (not ultra_fast and use_fast and need_dv) and {} or nil
 
     local function push_finalist(res, cards)
         if not finalists then return end
@@ -1253,7 +1346,7 @@ function Engine.find_best_play(hand_cards, jokers_order, ultra_fast, jinfo, need
                 res = simulate_fair_play_with_hidden(cand_cards, hand_cards, jokers_order, pools, discards_left_override, neutral_blind, env, ccache)
             else
                 res = use_fast
-                    and Engine.simulate_fast(cand_cards, visible_only_hand, jokers_order, false, discards_left_override, neutral_blind, env, ccache)
+                    and Engine.simulate_fast(cand_cards, visible_only_hand, jokers_order, false, discards_left_override, neutral_blind, env, ccache, face_down_count)
                     or Engine.simulate(cand_cards, visible_only_hand, jokers_order, false, discards_left_override, neutral_blind)
             end
         else
@@ -1961,7 +2054,213 @@ local function evaluate_safe_farm(hand_cards, best_play, eval_jokers, jinfo, nee
 end
 
 -- Lean Monte Carlo Discard Evaluator (40-60 FastSim samples + exact hypergeometric multi-discard expectimax!)
-function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, needed, hands_left, discards_left)
+---------------------------------------------------------------------------------------------------
+-- Round outlook: the chance of clearing the blind, not just the score of the next hand
+---------------------------------------------------------------------------------------------------
+-- Samples what a freshly drawn hand is worth with this deck and these Jokers (`base`), and what it is
+-- worth after one sensible discard (`improved`). Engine.outlook_p then plays out the rest of the round
+-- many times from those samples. It is an estimate: it ignores which cards stay in hand between plays
+-- and Jokers that change as the round goes on.
+local OUTLOOK_SAMPLES = 24
+local OUTLOOK_TRIALS = 320
+
+-- opts.deck: cards to draw from (default: what is left in the deck); opts.neutral_blind: ignore the
+-- current blind's effect (used from the shop); opts.samples: number of sampled hands.
+function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_left, opts)
+    opts = opts or {}
+    local deck = opts.deck or (G.deck and G.deck.cards)
+    if not FastSim or not deck or #deck < 5 or needed <= 0 then return nil end
+    local n_samples = opts.samples or OUTLOOK_SAMPLES
+    local neutral = opts.neutral_blind and true or false
+    local hand_size = math.min((G.hand and G.hand.config and G.hand.config.card_limit) or 8, #deck)
+    local max_discard = math.min((G.hand and G.hand.config and G.hand.config.highlighted_limit) or 5, hand_size)
+
+    -- Deck cards are face-down objects; wrap them so the helpers treat them as known cards without
+    -- touching the real ones
+    -- opts.debuff(card) marks cards a coming Boss would debuff; opts.blind scores under that Boss
+    local pool = {}
+    for i, c in ipairs(deck) do
+        local proxy = { facing = "front" }
+        if opts.debuff and opts.debuff(c) then proxy.debuff = true end
+        pool[i] = setmetatable(proxy, { __index = c })
+    end
+    local pool_n = #pool
+
+    local env_cache = FastSim.make_env(jokers_order, math.max(0, discards_left - 1), neutral, opts.blind)
+    local card_cache = {}
+    local base, improved = {}, {}
+
+    -- Own random stream with a fixed number of draws per sample: two lineups evaluated with the same
+    -- opts.seed see exactly the same hands and redraws, so their difference is not sampling noise.
+    local rs = opts.seed and ((opts.seed % 2147483646) + 1) or Engine.random(1, 2147483646)
+    local function rnd(a, b)
+        rs = (rs * 48271) % 2147483647
+        return a + (rs - 1) % (b - a + 1)
+    end
+    local shuffle_n = math.min(pool_n, hand_size + max_discard)
+
+    for k = 1, n_samples do
+        for j = 1, shuffle_n do
+            local r = rnd(j, pool_n)
+            pool[j], pool[r] = pool[r], pool[j]
+        end
+        local hand = {}
+        for j = 1, hand_size do hand[j] = pool[j] end
+        local r0 = Engine.find_best_play(hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_cache, card_cache)
+        local s0 = r0 and r0.ev or 0
+        local s1 = s0
+        if pool_n > hand_size then
+            local cands = generate_discard_candidates(hand, max_discard, jinfo, true)
+            -- opts.cands > 1: try the first few discard ideas and keep the best outcome, which lets the
+            -- sample follow what this particular lineup wants to chase (flushes for a flush Joker, ...)
+            for ci = 1, math.min(opts.cands or 1, #cands) do
+                local cand = cands[ci]
+                local new_hand = {}
+                for i, kc in ipairs(cand.keeps) do new_hand[i] = kc end
+                local draw = math.min(#cand.discards, pool_n - hand_size)
+                for j = 1, draw do
+                    new_hand[#new_hand + 1] = pool[hand_size + j] -- already shuffled above
+                end
+                local r1 = Engine.find_best_play(new_hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_cache, card_cache)
+                if r1 and r1.ev > s1 then s1 = r1.ev end
+            end
+        end
+        base[k], improved[k] = s0, s1
+        Engine.maybe_yield()
+    end
+
+    return { base = base, improved = improved, n = n_samples, needed = needed, memo = {}, memo_frac = {} }
+end
+
+-- Which sampled hand each simulated round draws: one fixed table per sample count, shared by every
+-- outlook, so comparing two outlooks compares their scores and nothing else.
+local trial_tables = {}
+local TRIAL_HANDS, TRIAL_TRIES = 8, 4
+local function trial_table(n)
+    local tbl = trial_tables[n]
+    if tbl then return tbl end
+    tbl = {}
+    local s = 20240229
+    for i = 1, OUTLOOK_TRIALS * TRIAL_HANDS * TRIAL_TRIES do
+        s = (s * 48271) % 2147483647
+        tbl[i] = 1 + (s - 1) % n
+    end
+    trial_tables[n] = tbl
+    return tbl
+end
+
+-- Chance of scoring `need` more chips with `hands` hands and `discards` discards, each hand freshly drawn.
+-- Second result: the average share of `need` that gets scored (capped at 1). Unlike the chance itself it
+-- still moves when a target is far out of reach or already certain to be missed, which makes it useful
+-- for comparing two lineups in that situation.
+function Engine.outlook_p(o, need, hands, discards)
+    if need <= 0 then return 1, 1 end
+    if hands <= 0 then return 0, 0 end
+    local step = math.max(1, o.needed / 60)
+    local bucket = math.floor(need / step + 0.5)
+    local key = hands * 1000000 + math.min(discards, 9) * 100000 + bucket
+    local hit = o.memo[key]
+    if hit then return hit, o.memo_frac[key] end
+
+    local base, improved, n = o.base, o.improved, o.n
+    local draws = trial_table(n)
+    need = bucket * step
+    hands = math.min(hands, TRIAL_HANDS)
+    local wins, frac_sum = 0, 0
+    for t = 1, OUTLOOK_TRIALS do
+        local rem, d = need, discards
+        for h = 1, hands do
+            local at = ((t - 1) * TRIAL_HANDS + (h - 1)) * TRIAL_TRIES
+            local i = draws[at + 1]
+            local s = base[i]
+            -- discard while this hand is short of the pace needed over the hands that remain
+            local pace = rem / (hands - h + 1)
+            local tries = 0
+            while d > 0 and s < pace and tries < TRIAL_TRIES - 1 do
+                d = d - 1
+                tries = tries + 1
+                local s2 = improved[(tries == 1) and i or draws[at + 1 + tries]]
+                if s2 > s then s = s2 end
+            end
+            rem = rem - s
+            if rem <= 0 then wins = wins + 1; break end
+        end
+        frac_sum = frac_sum + ((rem <= 0 or need <= 0) and 1 or (1 - rem / need))
+    end
+    local p, frac = wins / OUTLOOK_TRIALS, frac_sum / OUTLOOK_TRIALS
+    o.memo[key] = p
+    o.memo_frac[key] = frac
+    return p, frac
+end
+
+-- The Mouth: the first hand played locks the whole round to its hand type. For every type the current
+-- hand can make, estimate the chance of clearing the blind if the round is locked to it: how often can
+-- later hands make that type, and for how much? Returns { [hand_name] = { p, value, res, cards } }.
+function Engine.plan_mouth(hand_cards, jokers_order, jinfo, needed, hands_left, discards_left)
+    if not FastSim or not G.deck or not G.deck.cards or #G.deck.cards < 5 then return nil end
+    local max_select = math.min((G.hand and G.hand.config and G.hand.config.highlighted_limit) or 5, #hand_cards)
+    local env = FastSim.make_env(jokers_order, discards_left, false)
+    local cache = {}
+
+    local visible, forced = {}, {}
+    for _, c in ipairs(hand_cards) do
+        if c.facing ~= "back" then visible[#visible + 1] = c end
+        if c.ability and c.ability.forced_selection then forced[#forced + 1] = c end
+    end
+    if #visible == 0 or #visible > 9 then return nil end
+
+    -- best play of each type available right now
+    local now = {}
+    for _, cand in ipairs(generate_exhaustive_subsets(visible, max_select, forced)) do
+        local r = Engine.simulate_fast(cand, hand_cards, jokers_order, false, nil, false, env, cache)
+        if r and r.ev > 0 then
+            local b = now[r.hand_name]
+            if not b or r.ev > b.res.ev then now[r.hand_name] = { res = r, cards = cand } end
+        end
+    end
+    Engine.maybe_yield()
+
+    -- what each type is worth on a freshly drawn hand
+    local deck = G.deck.cards
+    local hand_size = math.min((G.hand and G.hand.config and G.hand.config.card_limit) or 8, #deck, 8)
+    local pool = {}
+    for i, c in ipairs(deck) do pool[i] = setmetatable({ facing = "front" }, { __index = c }) end
+    local n = 12
+    local per_type = {}
+    for k = 1, n do
+        for j = 1, hand_size do
+            local r = Engine.random(j, #pool)
+            pool[j], pool[r] = pool[r], pool[j]
+        end
+        local hand = {}
+        for j = 1, hand_size do hand[j] = pool[j] end
+        local best = {}
+        for _, cand in ipairs(generate_exhaustive_subsets(hand, math.min(max_select, hand_size), {})) do
+            local r = Engine.simulate_fast(cand, hand, jokers_order, false, nil, false, env, cache)
+            if r and r.ev > (best[r.hand_name] or 0) then best[r.hand_name] = r.ev end
+        end
+        for name, v in pairs(best) do
+            per_type[name] = per_type[name] or {}
+            per_type[name][k] = v
+        end
+        Engine.maybe_yield()
+    end
+
+    local out = {}
+    for name, play in pairs(now) do
+        local arr = per_type[name] or {}
+        local base, improved = {}, {}
+        for k = 1, n do base[k] = arr[k] or 0 end
+        -- a discard is roughly a second chance at making the type
+        for k = 1, n do improved[k] = math.max(base[k], base[(k % n) + 1]) end
+        local o = { base = base, improved = improved, n = n, needed = needed, memo = {}, memo_frac = {} }
+        local p, frac = Engine.outlook_p(o, needed - play.res.ev, hands_left - 1, discards_left)
+        out[name] = { p = p, value = p + 0.25 * frac, res = play.res, cards = play.cards }
+    end
+    return out
+end
+
+function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, needed, hands_left, discards_left, outlook)
     if not G.deck or not G.deck.cards or #G.deck.cards == 0 then return nil end
     local deck = G.deck.cards
     local deck_n = #deck
@@ -2010,6 +2309,7 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
         -- On The Serpent, ANY discard draws exactly 3 cards!
         local k = is_serpent and math.min(3, deck_n) or math.min(#cand.discards, deck_n)
         local total_ev, wins, upside_wins, max_seen = 0, 0, 0, 0
+        local total_clear = 0
         local purple_count, hit_road_jacks, castle_matches, mail_matches = 0, 0, 0, 0
 
         for _, dc in ipairs(cand.discards) do
@@ -2039,7 +2339,7 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
             local drawn = 0
             local idx = 1
             while drawn < k and idx <= pool_n do
-                local r = math.random(idx, pool_n)
+                local r = Engine.random(idx, pool_n)
                 pool[idx], pool[r] = pool[r], pool[idx]
                 local picked = pool[idx]
                 idx = idx + 1
@@ -2066,6 +2366,15 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
             end
 
             total_ev = total_ev + score
+            if outlook then
+                -- From the hand this discard produces: play it, or (if discards remain) dig again
+                local v = Engine.outlook_p(outlook, needed - score, hands_left - 1, next_discards_left)
+                if next_discards_left > 0 then
+                    local again = Engine.outlook_p(outlook, needed, hands_left, next_discards_left - 1)
+                    if again > v then v = again end
+                end
+                total_clear = total_clear + v
+            end
             if max_score > max_seen then max_seen = max_score end
             if min_score >= needed then wins = wins + 1 end
             if max_score >= needed then upside_wins = upside_wins + 1 end
@@ -2105,9 +2414,13 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
             + 0.14 * purple_count + 0.08 * mail_matches + 0.04 * castle_matches
             + (jinfo.has_yorick and 0.02 * k or 0)
 
+        local clear_p = outlook and (total_clear / SAMPLES) or nil
         local rank_metric
         if is_fatal_hand then
             rank_metric = multi_win_rate * 1e15 + win_rate * 1e13 + upside_win_rate * 1e11 + max_seen * 10 + avg_ev
+        elseif clear_p then
+            -- Chance of clearing the blind first (in 4% steps, below that it is noise), then expected score
+            rank_metric = math.floor(clear_p * 25 + 0.5) * 1e13 + avg_ev * (1 + joker_bonus)
         else
             rank_metric = avg_ev * (1 + 0.35 * multi_win_rate) * (1 + joker_bonus)
         end
@@ -2116,7 +2429,7 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
             best_disc = {
                 discards = cand.discards, keeps = cand.keeps, label = cand.label,
                 avg_ev = avg_ev, win_rate = win_rate, multi_win_rate = multi_win_rate,
-                upside_win_rate = upside_win_rate, max_seen = max_seen,
+                upside_win_rate = upside_win_rate, max_seen = max_seen, clear_p = clear_p,
                 purple_count = purple_count, joker_bonus = joker_bonus, rank_metric = rank_metric,
             }
         end
@@ -2181,7 +2494,7 @@ function Engine.evaluate_dig_play(hand_cards, best_play, jokers_order, jinfo, ne
                     end
                     local drawn, p_idx = 0, 1
                     while drawn < k and p_idx <= pool_n do
-                        local r = math.random(p_idx, pool_n)
+                        local r = Engine.random(p_idx, pool_n)
                         pool[p_idx], pool[r] = pool[r], pool[p_idx]
                         local picked = pool[p_idx]
                         p_idx = p_idx + 1
@@ -2266,9 +2579,41 @@ function Engine.analyze()
 
     -- 4. Evaluate discards if needed (40-60 FastSim samples + multi-discard hypergeometric expectimax!)
     local beats_blind = needed > 0 and best_play.min >= needed
+    local mouth_tip = nil
+    do
+        local bl = G.GAME and G.GAME.blind
+        if bl and not bl.disabled and bl.name == "The Mouth" and not bl.only_hand and not beats_blind and hands_left >= 2
+            and Config.mouth_plan ~= false and not best_play.has_face_down then
+            local plan = Engine.plan_mouth(hand_cards, eval_jokers, jinfo, needed, hands_left, discards_left)
+            if plan then
+                local cur = plan[best_play.hand_name]
+                local best_name, best_entry = nil, nil
+                for name, e in pairs(plan) do
+                    if not best_entry or e.value > best_entry.value then best_name, best_entry = name, e end
+                end
+                if best_entry and best_name ~= best_play.hand_name and best_entry.value >= ((cur and cur.value) or 0) + 0.05 then
+                    mouth_tip = string.format("The Mouth: lock in %s (~%d%% to clear, vs ~%d%% opening with %s)", best_name,
+                        math.floor(best_entry.p * 100 + 0.5), math.floor(((cur and cur.p) or 0) * 100 + 0.5), best_play.hand_name)
+                    local res = best_entry.res
+                    local cards = {}
+                    for i, c in ipairs(best_entry.cards) do cards[i] = c end
+                    table.sort(cards, function(a, b) return ((a.T and a.T.x) or 0) < ((b.T and b.T.x) or 0) end)
+                    res.cards = cards
+                    res.face_down_count = best_play.face_down_count
+                    best_play = res
+                    card_opt = nil
+                end
+            end
+        end
+    end
     local best_discard = nil
+    local outlook, play_p = nil, nil
+    if not beats_blind and hands_left >= 2 and Config.round_solver ~= false then
+        outlook = Engine.build_outlook(eval_jokers, jinfo, needed, hands_left, discards_left)
+        if outlook then play_p = Engine.outlook_p(outlook, needed - best_play.ev, hands_left - 1, discards_left) end
+    end
     if not beats_blind and discards_left > 0 then
-        best_discard = Engine.evaluate_discards(hand_cards, best_play, eval_jokers, jinfo, needed, hands_left, discards_left)
+        best_discard = Engine.evaluate_discards(hand_cards, best_play, eval_jokers, jinfo, needed, hands_left, discards_left, outlook)
     end
 
     -- 5. Evaluate Dig Play when out of discards or protecting discards
@@ -2282,7 +2627,7 @@ function Engine.analyze()
     end
 
     -- 5b. Boss Blind tactical tips (Verdant Leaf, Crimson Heart, Luchador disable!)
-    local boss_tip = nil
+    local boss_tip = mouth_tip
     if not beats_blind and blind_name ~= "" then
         if jinfo.by_key["j_luchador"] and G.GAME.blind and G.GAME.blind.boss and not G.GAME.blind.disabled then
             boss_tip = "Luchador: Sell to disable " .. blind_name .. "!"
@@ -2349,7 +2694,22 @@ function Engine.analyze()
         end
 
         local want_discard, discard_reason = false, ""
-        if discards_left > 0 and best_discard then
+        -- Round solver: compare the chance of clearing the blind after discarding vs after playing now.
+        -- Small differences are within sampling noise and fall through to the rules below.
+        local solver_says_play = false
+        if play_p and discards_left > 0 and best_discard and best_discard.clear_p then
+            local dp = best_discard.clear_p
+            if dp >= play_p + 0.04 then
+                want_discard = true
+                discard_reason = string.format("%s (%d%% vs %d%% to clear)", best_discard.label,
+                    math.floor(dp * 100 + 0.5), math.floor(play_p * 100 + 0.5))
+            elseif play_p >= dp + 0.10 then
+                -- Playing has to be clearly better before it overrides the usual rules: a discard costs
+                -- nothing, while a played hand is one of only a few chances to score
+                solver_says_play = true
+            end
+        end
+        if not want_discard and not solver_says_play and discards_left > 0 and best_discard then
             local gain_ratio = best_play.ev > 0 and (best_discard.avg_ev / best_play.ev) or 99
             local eff_win_rate = best_discard.multi_win_rate or best_discard.win_rate or 0
             if hands_left <= 1 and best_play.max < needed then
@@ -2401,6 +2761,57 @@ function Engine.analyze()
             elseif jinfo.has_green_joker and best_play.ev >= pace * 0.85 then reason = "Save Mult (Green Joker)"
             elseif best_play.ev >= pace then reason = "On pace - save discard"
             else reason = "Hold - discard low EV" end
+            if solver_says_play and best_discard and best_discard.clear_p then
+                reason = string.format("Play now (%d%% vs %d%% to clear)", math.floor(play_p * 100 + 0.5),
+                    math.floor(best_discard.clear_p * 100 + 0.5))
+            end
+        end
+    end
+
+    -- 6b. Dump unwanted cards with the play. When this hand will not finish the blind, cards played
+    -- alongside it are replaced from the deck for free, so add the cards we would have discarded as long
+    -- as the simulated score, hand type and money are unchanged.
+    if action == "PLAY" and not beats_blind and hands_left >= 2 and Config.dump_junk ~= false
+        and not best_play.has_face_down and blind_name ~= "The Tooth" then
+        local max_select = math.min((G.hand and G.hand.config and G.hand.config.highlighted_limit) or 5, #hand_cards)
+        if #best_play.cards < max_select and G.deck and G.deck.cards and #G.deck.cards > 0 then
+            local junk_src = best_discard and best_discard.discards
+            if not junk_src then
+                local cands = generate_discard_candidates(hand_cards, max_select, jinfo, true)
+                junk_src = cands[1] and cands[1].discards
+            end
+            if junk_src then
+                local in_play = {}
+                for _, c in ipairs(best_play.cards) do in_play[c] = true end
+                local junk = {}
+                for _, c in ipairs(junk_src) do
+                    if not in_play[c] and c.facing ~= "back" then junk[#junk + 1] = c end
+                end
+                table.sort(junk, function(a, b) return card_hold_value(a, jinfo) < card_hold_value(b, jinfo) end)
+                local cards, dumped = {}, {}
+                for i, c in ipairs(best_play.cards) do cards[i] = c end
+                for _, j in ipairs(junk) do
+                    if #cards >= max_select then break end
+                    cards[#cards + 1] = j
+                    local r = Engine.simulate(cards, hand_cards, eval_jokers, false)
+                    if r and r.hand_name == best_play.hand_name and r.ev >= best_play.ev - 0.5 and r.min >= best_play.min - 0.5
+                        and (r.dollars or 0) >= (best_play.dollars or 0) - 0.01 then
+                        dumped[#dumped + 1] = j
+                    else
+                        cards[#cards] = nil
+                    end
+                end
+                if #dumped > 0 then
+                    best_play.cards = cards
+                    best_play.dumped = dumped
+                    if best_play.ordered_cards then
+                        local ordered = {}
+                        for i, c in ipairs(best_play.ordered_cards) do ordered[i] = c end
+                        for _, c in ipairs(dumped) do ordered[#ordered + 1] = c end
+                        best_play.ordered_cards = ordered
+                    end
+                end
+            end
         end
     end
 
@@ -2478,6 +2889,8 @@ function Engine.analyze()
         best_discard = best_discard, best_dig = best_dig,
         farm_rec = farm_rec, bp_micro_note = bp_micro_note,
         boss_tip = boss_tip,
+        -- chance of clearing the blind if the recommended action is taken (nil when not estimated)
+        clear_p = beats_blind and 1 or ((action == "DISCARD" and best_discard and best_discard.clear_p) or play_p),
     }
 end
 

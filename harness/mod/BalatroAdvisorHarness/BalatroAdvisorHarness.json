@@ -1,0 +1,9 @@
+{
+  "id": "balatro_advisor_harness",
+  "name": "Balatro Advisor Harness",
+  "author": ["Custom"],
+  "description": "Dev-only autopilot that plays seeded runs with Balatro Advisor and logs results. Only active when BALATRO_HARNESS_CONFIG is set. Never install this in your real Mods folder.",
+  "prefix": "advharness",
+  "main_file": "main.lua",
+  "version": "0.1.0"
+}

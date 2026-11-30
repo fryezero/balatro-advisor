@@ -1,4 +1,4 @@
--- Balatro Advisor v3.0 - Superhuman Hybrid Solver (FastSim + DV.SIM Verify + Safe-to-Farm + BP Micro + Kill Clock + All Packs + Tags)
+-- Balatro Advisor v3.1 - HUD, hotkeys, config UI and the background analysis runner
 
 local mod_path = SMODS.current_mod.path
 local mod_config = SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
@@ -765,6 +765,9 @@ local function build_hud_definition()
                 res.reason
             )
             cards_line = "Cards: " .. Engine.format_cards(play_cards)
+            if bp.dumped and #bp.dumped > 0 then
+                cards_line = cards_line .. "  (includes " .. Engine.format_cards(bp.dumped) .. " to draw new cards)"
+            end
             if res.best_discard then
                 subline = string.format(
                     "Alt discard %d (%s): EV ~%s  |  Need: %s",
@@ -780,6 +783,9 @@ local function build_hud_definition()
 
         -- Bonus tip line (Boss tip, Joker sort, card order, or non-urgent clutch Tarot option)
         local tips = {}
+        if res.clear_p and not res.beats_blind then
+            tips[#tips + 1] = string.format("Chance to clear this blind: ~%d%%", math.floor(res.clear_p * 100 + 0.5))
+        end
         if res.boss_tip then
             tips[#tips + 1] = res.boss_tip
         end
@@ -1361,10 +1367,56 @@ function Controller:key_press_update(key, dt)
     end
 end
 
+-- Full analysis for one decision mode. Runs inside the HUD coroutine (yielding between steps) and
+-- is also called directly by the dev harness with yields disabled.
+function BALATRO_ADVISOR.analyze_mode(run_mode)
+    Engine.reseed()
+    if run_mode == "HAND" then
+        local res = Engine.analyze()
+        local has_cons = G.consumeables and G.consumeables.cards and #G.consumeables.cards > 0
+        if res and not res.beats_blind and res.best_play and has_cons then
+            local eval_jokers = (res.joker_opt and res.joker_opt.order) or (G.jokers and G.jokers.cards) or {}
+            local cr = ConsumableAdvisor.analyze(
+                Engine,
+                G.hand.cards,
+                eval_jokers,
+                res.best_play,
+                res.needed,
+                res.hands_left,
+                res.discards_left
+            )
+            if cr then
+                res.cons_rec = cr
+                if cr.urgent then
+                    res.action = "USE_CONSUMABLE"
+                end
+            end
+        end
+        -- No survival use found: is a held Tarot/Planet/Spectral worth using now to
+        -- improve the deck for the rest of the run?
+        if res and res.best_play and has_cons and not res.cons_rec then
+            local protect = {}
+            for _, c in ipairs(res.best_play.cards or {}) do protect[c] = true end
+            res.cons_rec = PackAdvisor.analyze_held_consumables(Engine, G.hand.cards, { protect = protect })
+        end
+        return res
+    elseif run_mode == "BLIND_SELECT" then
+        return BlindAdvisor.analyze(Engine, PackAdvisor)
+    elseif run_mode == "SHOP" or run_mode == "BUFFOON_PACK" then
+        return ShopAdvisor.analyze(Engine, run_mode, PackAdvisor)
+    else
+        return PackAdvisor.analyze(Engine, run_mode)
+    end
+end
+BALATRO_ADVISOR.get_active_mode = get_active_mode
+
 -- Cooperative async coroutine driver in Game:update (<2.5ms/frame budget, 10Hz state polling)
 local orig_game_update = Game.update
 function Game:update(dt)
     orig_game_update(self, dt)
+
+    -- The dev harness drives analysis itself and needs no HUD
+    if BALATRO_ADVISOR.headless then return end
 
     if not mod_config.enabled then
         if BALATRO_ADVISOR.hud then BALATRO_ADVISOR.hide_hud() end
@@ -1407,42 +1459,7 @@ function Game:update(dt)
             BALATRO_ADVISOR.co_frames = 0
             BALATRO_ADVISOR.co_work_ms = 0
             BALATRO_ADVISOR.co = coroutine.create(function()
-                if run_mode == "HAND" then
-                    local res = Engine.analyze()
-                    local has_cons = G.consumeables and G.consumeables.cards and #G.consumeables.cards > 0
-                    if res and not res.beats_blind and res.best_play and has_cons then
-                        local eval_jokers = (res.joker_opt and res.joker_opt.order) or (G.jokers and G.jokers.cards) or {}
-                        local cr = ConsumableAdvisor.analyze(
-                            Engine,
-                            G.hand.cards,
-                            eval_jokers,
-                            res.best_play,
-                            res.needed,
-                            res.hands_left,
-                            res.discards_left
-                        )
-                        if cr then
-                            res.cons_rec = cr
-                            if cr.urgent then
-                                res.action = "USE_CONSUMABLE"
-                            end
-                        end
-                    end
-                    -- No survival use found: is a held Tarot/Planet/Spectral worth using now to
-                    -- improve the deck for the rest of the run?
-                    if res and res.best_play and has_cons and not res.cons_rec then
-                        local protect = {}
-                        for _, c in ipairs(res.best_play.cards or {}) do protect[c] = true end
-                        res.cons_rec = PackAdvisor.analyze_held_consumables(Engine, G.hand.cards, { protect = protect })
-                    end
-                    return res
-                elseif run_mode == "BLIND_SELECT" then
-                    return BlindAdvisor.analyze(Engine, PackAdvisor)
-                elseif run_mode == "SHOP" or run_mode == "BUFFOON_PACK" then
-                    return ShopAdvisor.analyze(Engine, run_mode, PackAdvisor)
-                else
-                    return PackAdvisor.analyze(Engine, run_mode)
-                end
+                return BALATRO_ADVISOR.analyze_mode(run_mode)
             end)
         end
         return
@@ -1459,7 +1476,7 @@ function Game:update(dt)
         if not ok then
             BALATRO_ADVISOR.co = nil
             BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
-            sendErrorMessage("BalatroAdvisor v3.0 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            sendErrorMessage("BalatroAdvisor v3.1 coroutine error: " .. tostring(res), "BalatroAdvisor")
             BALATRO_ADVISOR.render_hud()
         elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
             BALATRO_ADVISOR.co = nil
@@ -1479,4 +1496,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v3.0 loaded (FastSim + Safe-Farm + BP Micro + Kill Clock + Bosses + Tags + All Packs)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v3.1 loaded (FastSim scoring + round solver + boss-clear shop model)!", "BalatroAdvisor")

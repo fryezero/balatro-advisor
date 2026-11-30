@@ -282,6 +282,23 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         end
     end
 
+    -- Ceremonial Dagger destroys the Joker to its right when a blind is selected. Park it at the far
+    -- right so it eats nothing (the in-hand sort moves it back for scoring afterwards).
+    do
+        local dagger = prof.jinfo.by_key["j_ceremonial"]
+        local base = (joker_opt and joker_opt.order) or (G.jokers and G.jokers.cards) or {}
+        if dagger and not dagger.debuff and #base >= 2 and base[#base] ~= dagger then
+            local order = {}
+            for _, j in ipairs(base) do
+                if j ~= dagger then order[#order + 1] = j end
+            end
+            order[#order + 1] = dagger
+            if #order == #base then
+                joker_opt = { order = order, gain = 0, phase_label = "Dagger far right (protects Jokers)" }
+            end
+        end
+    end
+
     -- BOSS BLIND ON DECK
     if blind_type == "Boss" then
         if boss_threat == "DANGER" and not has_chicot and not has_luchador and can_reroll_boss then
@@ -343,6 +360,10 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     if ante == 1 and blind_type == "Small" then
         play_value = play_value - 12
     end
+    -- Skipping the Big Blind with no Jokers at all means facing the Boss without having seen a shop
+    if blind_type == "Big" and #jokers == 0 then
+        play_value = play_value + 30
+    end
     -- If Big Blind and you have very few Jokers on Ante >= 2, skipping risks dying to the Boss!
     if blind_type == "Big" and ante >= 2 and #jokers <= 1 then
         play_value = play_value + 14
@@ -363,6 +384,8 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         tag_val = tag_val + 14
     end
 
+    -- skip_bias: tuning knob, positive values make skipping rarer
+    play_value = play_value + (tonumber(cfg.skip_bias) or 0)
     local want_skip = (tag_val >= play_value + 4)
     local boss_warn = (boss_threat == "DANGER") and ("  |  Boss ALERT: " .. boss_name .. "!") or ("  |  Boss: " .. boss_name)
 

@@ -1,0 +1,23 @@
+[manifest]
+version = "1.0.0"
+dump_lua = true
+priority = 0
+
+# The harness runs in a sandboxed HOME with no Steam. Vanilla quits when Steam fails to
+# initialise, so skip the Steam block entirely (also guarantees no achievements or stats).
+[[patches]]
+[patches.pattern]
+target = "main.lua"
+pattern = "if os == 'OS X' or os == 'Windows'*then"
+position = "at"
+payload = "if false then"
+match_indent = true
+
+# Start windowed instead of borderless fullscreen.
+[[patches]]
+[patches.pattern]
+target = "globals.lua"
+pattern = "screenmode = 'Borderless',"
+position = "at"
+payload = "screenmode = 'Windowed',"
+match_indent = true

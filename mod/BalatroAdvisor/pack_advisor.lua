@@ -405,19 +405,22 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
                 score = -20; note = "WARNING: Destroys other Jokers!"
             end
         elseif key == "c_hex" then
-            if prof.non_eternal_jokers <= 1 and #(G.jokers and G.jokers.cards or {}) >= 1 then
+            if prof.uneditioned_jokers <= 0 then
+                score = 2; note = "No Joker without an edition"
+            elseif prof.non_eternal_jokers <= 1 and #(G.jokers and G.jokers.cards or {}) >= 1 then
                 score = 82; note = "Polychrome 1.5x safely!"
             else
                 score = -20; note = "WARNING: Destroys other Jokers!"
             end
         elseif key == "c_wraith" then
-            score = (prof.dollars <= 6 and prof.free_joker_slots > 0) and 68 or (prof.dollars <= 12 and 35 or -10)
+            -- needs an empty Joker slot, and costs all your cash
+            score = (prof.free_joker_slots > 0) and ((prof.dollars <= 6) and 68 or (prof.dollars <= 12 and 35 or -10)) or -10
             note = "Rare Joker (sets cash to $0!)"
         elseif key == "c_sigil" then
             score = (prof.primary_hand == "Flush" or prof.ante <= 3) and 58 or 28
             note = "All hand cards -> 1 suit"
         elseif key == "c_ouija" then
-            score = 22; note = "All -> 1 rank (-1 hand size)"
+            score = 6; note = "All -> 1 rank, but -1 hand size for the rest of the run"
         elseif key == "c_familiar" or key == "c_grim" or key == "c_incantation" then
             score = 38 + (prof.has_hologram and 45 or 0)
             note = prof.has_hologram and "Hologram fuel (+enhanced cards)" or "Adds enhanced cards"
@@ -489,14 +492,15 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             score = #targets > 0 and (28 + (prof.jinfo.by_key["j_stone"] and 35 or 0)) or 5
             note = "Stone +50 Chips"
         elseif key == "c_emperor" then
-            score = prof.free_cons_slots >= 2 and 62 or (prof.free_cons_slots == 1 and 44 or 22)
+            -- the cards it creates need free consumable slots
+            score = prof.free_cons_slots >= 2 and 62 or (prof.free_cons_slots == 1 and 44 or 2)
             note = "2 random Tarots"
         elseif key == "c_high_priestess" then
-            score = prof.free_cons_slots >= 2 and (54 + (prof.has_constellation and 30 or 0)) or 30
+            score = prof.free_cons_slots >= 2 and (54 + (prof.has_constellation and 30 or 0)) or (prof.free_cons_slots == 1 and 30 or 2)
             note = "2 random Planets"
         elseif key == "c_fool" then
             local last = G.GAME and G.GAME.last_tarot_planet
-            if last and last ~= "" and last ~= "c_fool" then
+            if last and last ~= "" and last ~= "c_fool" and prof.free_cons_slots >= 1 then
                 score = (last == "c_hermit" or last == "c_temperance" or last == "c_death") and 76 or 52
                 note = "Copies last Tarot/Planet"
             else
@@ -552,10 +556,22 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
         sub = best.note .. "  |  [1] highlights targets & card"
     end
 
+    -- The Soul needs an empty Joker slot: name the Joker to sell (cheapest to give up) when there is none
+    local sell_card = nil
+    if card_key(best.card) == "c_soul" and prof.free_joker_slots <= 0 then
+        for _, j in ipairs((G.jokers and G.jokers.cards) or {}) do
+            if not (j.ability and j.ability.eternal) and (not sell_card or (tonumber(j.sell_cost) or 0) < (tonumber(sell_card.sell_cost) or 0)) then
+                sell_card = j
+            end
+        end
+        if sell_card then sub = "Sell " .. card_name(sell_card) .. " first to make room for the Legendary" end
+    end
+
     return {
         is_pack = true,
         pack_type = is_spectral and "SPECTRAL" or "TAROT",
         action = "PICK",
+        sell_card = sell_card,
         headline = string.format("USE: %s%s", card_name(best.card), tstr),
         subline = sub,
         pick_card = best.card,
@@ -608,7 +624,9 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
     if ji.by_key["j_perkeo"] and #held <= 1 then return nil end
 
     local visible, alterable = {}, {}
+    local forced_card = nil -- Cerulean Bell keeps one card selected at all times
     for _, c in ipairs(hand_cards or {}) do
+        if c.ability and c.ability.forced_selection then forced_card = c end
         if c.facing ~= "back" then
             visible[#visible + 1] = c
             if not protect[c] then alterable[#alterable + 1] = c end
@@ -672,7 +690,7 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
                     note = "1-in-4 Joker edition; nothing to wait for"
                 elseif key == "c_fool" then
                     local last = G.GAME and G.GAME.last_tarot_planet
-                    ok = last ~= nil and last ~= "" and last ~= "c_fool"
+                    ok = last ~= nil and last ~= "" and last ~= "c_fool" and prof.free_cons_slots >= 1
                 else
                     ok = true
                 end
@@ -763,6 +781,14 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
             end
 
             prof.free_cons_slots = saved_free
+
+            if ok and forced_card and #targets > 0 then
+                local has_forced = false
+                for _, tc in ipairs(targets) do
+                    if tc == forced_card then has_forced = true; break end
+                end
+                if not has_forced then ok = false end
+            end
 
             if ok and (not best or score > best.score) then
                 best = {
