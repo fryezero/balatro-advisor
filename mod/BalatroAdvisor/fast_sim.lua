@@ -97,6 +97,16 @@ function FastSim.compile_joker(j)
     local ex_num = type(ex) == "number" and ex or nil
     local ex_tbl = type(ex) == "table" and ex or nil
 
+    -- Loyalty Card fires when the game's recomputed countdown equals `every`;
+    -- G.GAME.hands_played only increments after the hand is scored.
+    local loyalty_active = false
+    if key == "j_loyalty_card" and ex_tbl and tonumber(ex_tbl.every) then
+        local every = tonumber(ex_tbl.every)
+        local hp = (G and G.GAME and tonumber(G.GAME.hands_played)) or 0
+        local created = tonumber(ab.hands_played_at_create) or 0
+        loyalty_active = ((every - 1 - (hp - created)) % (every + 1)) == every
+    end
+
     return {
         ref = j,
         key = key,
@@ -111,6 +121,8 @@ function FastSim.compile_joker(j)
         mult = tonumber(ab.mult) or 0,
         chips = tonumber(ab.chips) or 0,
         x_mult = tonumber(ab.x_mult) or 1,
+        caino_xmult = tonumber(ab.caino_xmult) or 1,
+        loyalty_active = loyalty_active,
         c_mult = tonumber(ab.c_mult) or 0,
         ex_num = ex_num,
         ex_chips = ex_tbl and (tonumber(ex_tbl.chips) or tonumber(ex_tbl.chip_mod)) or nil,
@@ -242,6 +254,7 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind)
         hands_played_round = cr.hands_played or 0,
         deck_remaining = deck_remaining,
         total_deck = total_deck,
+        starting_deck = (G and G.GAME and tonumber(G.GAME.starting_deck_size)) or 52,
         stone_tally = stone_tally,
         steel_tally = steel_tally,
         enhanced_tally = enhanced_tally,
@@ -715,7 +728,7 @@ function FastSim.eval(played, held, env)
                 elseif k == "j_fortune_teller" then add_m = env.tarots_used
                 elseif k == "j_swashbuckler" then add_m = math.max(0, env.total_joker_sell - eff_j.sell_cost)
                 elseif k == "j_bootstraps" then add_m = 2 * math.floor(math.max(0, env.dollars) / 5)
-                elseif k == "j_erosion" then add_m = math.max(0, (52 - env.total_deck) * 4)
+                elseif k == "j_erosion" then add_m = math.max(0, (env.starting_deck - env.total_deck) * (eff_j.ex_num or 4))
                 elseif k == "j_gros_michel" then add_m = 15
                 elseif k == "j_cavendish" then mul_m = 3
                 elseif k == "j_blue_joker" then add_c = 2 * env.deck_remaining
@@ -749,11 +762,14 @@ function FastSim.eval(played, held, env)
                     end
                 elseif k == "j_hologram" or k == "j_constellation" or k == "j_vampire" or k == "j_obelisk"
                     or k == "j_campfire" or k == "j_throwback" or k == "j_glass" or k == "j_lucky_cat"
-                    or k == "j_yorick" or k == "j_caino" or k == "j_hit_the_road" or k == "j_madness"
-                    or k == "j_canio" or k == "j_ramen" then
+                    or k == "j_yorick" or k == "j_hit_the_road" or k == "j_madness"
+                    or k == "j_ramen" then
                     mul_m = math.max(1, eff_j.x_mult)
+                elseif k == "j_caino" then
+                    -- Canio keeps its multiplier in ability.caino_xmult, not ability.x_mult
+                    mul_m = math.max(1, eff_j.caino_xmult)
                 elseif k == "j_loyalty_card" then
-                    if eff_j.ex_num == 0 then mul_m = 4 end
+                    if eff_j.loyalty_active then mul_m = eff_j.ex_xmult or 4 end
                 else
                     -- Generic fallback for modded / remaining vanilla Jokers using ability.chips / mult / x_mult
                     if eff_j.chips > 0 then add_c = eff_j.chips end
