@@ -1,8 +1,9 @@
--- Balatro Advisor v3.1 - HUD, hotkeys, config UI and the background analysis runner
+-- Balatro Advisor v3.2 - HUD, hotkeys, config UI and the background analysis runner
 
 local mod_path = SMODS.current_mod.path
 local mod_config = SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
 SMODS.current_mod.config = mod_config
+if mod_config.space_confirm == nil then mod_config.space_confirm = true end -- configs saved before this option existed
 
 local FastSim = assert(loadfile(mod_path .. "fast_sim.lua"))()
 local Engine = assert(loadfile(mod_path .. "advisor_engine.lua"))()
@@ -10,6 +11,7 @@ local ShopAdvisor = assert(loadfile(mod_path .. "shop_advisor.lua"))()
 local ConsumableAdvisor = assert(loadfile(mod_path .. "consumable_advisor.lua"))()
 local PackAdvisor = assert(loadfile(mod_path .. "pack_advisor.lua"))()
 local BlindAdvisor = assert(loadfile(mod_path .. "blind_advisor.lua"))()
+local QA = assert(loadfile(mod_path .. "quick_actions.lua"))()
 
 Engine.set_fast_sim(FastSim)
 Engine.set_config(mod_config)
@@ -21,6 +23,7 @@ BALATRO_ADVISOR = {
     consumable = ConsumableAdvisor,
     pack = PackAdvisor,
     blind = BlindAdvisor,
+    quick = QA,
     config = mod_config,
     result = nil,
     mode = nil, -- "HAND", "BLIND_SELECT", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
@@ -242,6 +245,37 @@ function BALATRO_ADVISOR.hide_hud()
     end
 end
 
+-- Panel button text with its hotkey: "[1] ..." for the recommended step, "[2]"/"[4]" for the
+-- alternatives, and "[Space] ..." once that button's step is preselected and waiting for confirmation.
+local function hk(src, text)
+    local a = QA.armed
+    if a and a.src == src then return "[Space] " .. tostring(a.label or text) end
+    local k = QA.key_for(src)
+    return (k and ("[" .. k .. "] ") or "") .. text
+end
+
+-- Button for a recommended step that has no button of its own (reroll, next round, skip, play blind)
+local function extra_step_button(scale, padding)
+    local step, is_armed = QA.extra_step()
+    if not step then return nil end
+    return {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = is_armed and G.C.GREEN or G.C.BLUE,
+            r = 0.1,
+            padding = padding or 0.06,
+            minw = 1.2,
+            emboss = 0.04,
+            button = "advisor_arm_recommended",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = (is_armed and "[Space] " or "[1] ") .. step.label, scale = scale or 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+end
+
 local function build_shop_hud_definition(res)
     local header_color = G.C.GREY
     if res.action == "BUY" or res.action == "PICK" then
@@ -257,7 +291,7 @@ local function build_shop_hud_definition(res)
     local btn_nodes = {}
 
     if res.buy_card then
-        local lbl = res.is_pack and "[1] Focus Pick" or "[1] Focus Buy"
+        local lbl = hk("buy", res.is_pack and "Focus Pick" or "Focus Buy")
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -267,7 +301,7 @@ local function build_shop_hud_definition(res)
                 padding = 0.06,
                 minw = 1.45,
                 emboss = 0.04,
-                button = "advisor_focus_buy",
+                button = "advisor_arm_buy",
                 hover = true,
             },
             nodes = {
@@ -286,11 +320,11 @@ local function build_shop_hud_definition(res)
                 padding = 0.06,
                 minw = 1.45,
                 emboss = 0.04,
-                button = "advisor_focus_sell",
+                button = "advisor_arm_sell",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[2] Focus Sell", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = hk("sell", "Focus Sell"), scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
@@ -314,6 +348,9 @@ local function build_shop_hud_definition(res)
             },
         }
     end
+
+    local extra_btn = extra_step_button()
+    if extra_btn then btn_nodes[#btn_nodes + 1] = extra_btn end
 
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
@@ -398,8 +435,8 @@ local function build_pack_hud_definition(res)
         }
 
         if res.action == "PICK" and res.pick_card then
-            local lbl = (res.is_death and has_targets) and "[1] Align Death"
-                or (has_targets and "[1] Prep" or "[1] Focus")
+            local lbl = hk("pick", (res.is_death and has_targets) and "Align Death"
+                or (has_targets and "Prep" or "Focus"))
             top_cols[#top_cols + 1] = {
                 n = G.UIT.C,
                 config = {
@@ -409,7 +446,7 @@ local function build_pack_hud_definition(res)
                     padding = 0.045,
                     minw = 1.05,
                     emboss = 0.03,
-                    button = "advisor_prep_pack_pick",
+                    button = "advisor_arm_pick",
                     hover = true,
                 },
                 nodes = {
@@ -417,6 +454,9 @@ local function build_pack_hud_definition(res)
                 },
             }
         end
+
+        local extra_btn = extra_step_button(0.27, 0.045)
+        if extra_btn then top_cols[#top_cols + 1] = extra_btn end
 
         top_cols[#top_cols + 1] = {
             n = G.UIT.C,
@@ -465,7 +505,7 @@ local function build_pack_hud_definition(res)
 
     local btn_nodes = {}
     if res.action == "PICK" and res.pick_card then
-        local lbl = "[1] Focus Pick"
+        local lbl = hk("pick", "Focus Pick")
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -475,7 +515,7 @@ local function build_pack_hud_definition(res)
                 padding = 0.06,
                 minw = 1.65,
                 emboss = 0.04,
-                button = "advisor_prep_pack_pick",
+                button = "advisor_arm_pick",
                 hover = true,
             },
             nodes = {
@@ -483,6 +523,9 @@ local function build_pack_hud_definition(res)
             },
         }
     end
+
+    local extra_btn = extra_step_button()
+    if extra_btn then btn_nodes[#btn_nodes + 1] = extra_btn end
 
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
@@ -577,6 +620,9 @@ local function build_blind_select_hud_definition(res)
             },
         }
     end
+    local extra_btn = extra_step_button(0.27, 0.045)
+    if extra_btn then top_cols[#top_cols + 1] = extra_btn end
+
     top_cols[#top_cols + 1] = {
         n = G.UIT.C,
         config = {
@@ -679,7 +725,7 @@ local function build_hud_definition()
             if cr.is_rng_last_resort then
                 headline = string.format("LAST RESORT: Use %s (%s)", cr.name, cr.note or "try luck!")
                 cards_line = string.format("Without it: %s (%s) < Need %s", bp.hand_name, Engine.format_num(bp.min), Engine.format_num(res.needed))
-                subline = "Click [4] then USE before playing final hand!"
+                subline = "Press [1] then [Space] before playing the final hand!"
             else
                 local target_str = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
                 local new_score_str = cr.score.min == cr.score.max
@@ -833,18 +879,18 @@ local function build_hud_definition()
                 padding = 0.07,
                 minw = 1.55,
                 emboss = 0.04,
-                button = "advisor_prep_consumable",
+                button = "advisor_arm_cons",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[4] Prep " .. cr.name, scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = hk("cons", "Prep " .. cr.name), scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
 
     if res and res.best_play and res.best_play.cards and #res.best_play.cards > 0 then
-        local play_lbl = (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and "[1] Win Now"
-            or (res.card_opt and "[1] Best Play +Order" or "[1] Best Play")
+        local play_lbl = hk("play", (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and "Win Now"
+            or (res.card_opt and "Best Play +Order" or "Best Play"))
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -854,7 +900,7 @@ local function build_hud_definition()
                 padding = 0.07,
                 minw = 1.45,
                 emboss = 0.04,
-                button = "advisor_select_play",
+                button = "advisor_arm_play",
                 hover = true,
             },
             nodes = {
@@ -864,9 +910,9 @@ local function build_hud_definition()
     end
 
     if res and (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
-        local flbl = (res.action == "FARM_DISCARD")
-            and ("[2] Farm Discard (" .. #res.farm_rec.cards .. ")")
-            or ("[2] Farm Play (" .. #res.farm_rec.cards .. ")")
+        local flbl = hk("second", (res.action == "FARM_DISCARD")
+            and ("Farm Discard (" .. #res.farm_rec.cards .. ")")
+            or ("Farm Play (" .. #res.farm_rec.cards .. ")"))
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -876,7 +922,7 @@ local function build_hud_definition()
                 padding = 0.07,
                 minw = 1.60,
                 emboss = 0.04,
-                button = "advisor_select_farm",
+                button = "advisor_arm_second",
                 hover = true,
             },
             nodes = {
@@ -893,11 +939,11 @@ local function build_hud_definition()
                 padding = 0.07,
                 minw = 1.55,
                 emboss = 0.04,
-                button = "advisor_select_dig",
+                button = "advisor_arm_second",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[2] Dig Play (" .. #res.best_dig.cards .. ")", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = hk("second", "Dig Play (" .. #res.best_dig.cards .. ")"), scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     elseif res and res.best_discard and res.best_discard.discards and #res.best_discard.discards > 0 and res.discards_left > 0 then
@@ -910,11 +956,11 @@ local function build_hud_definition()
                 padding = 0.07,
                 minw = 1.55,
                 emboss = 0.04,
-                button = "advisor_select_discard",
+                button = "advisor_arm_second",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[2] Discard (" .. #res.best_discard.discards .. ")", scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = hk("second", "Discard (" .. #res.best_discard.discards .. ")"), scale = 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
@@ -1186,6 +1232,11 @@ SMODS.current_mod.config_tab = function()
             scale = 0.8,
         }),
         create_toggle({
+            label = "[Space] confirms the preselected step",
+            ref_table = mod_config,
+            ref_value = "space_confirm",
+        }),
+        create_toggle({
             label = "Safe-to-Farm Pre-Win Advice",
             ref_table = mod_config,
             ref_value = "safe_farm",
@@ -1277,22 +1328,24 @@ G.FUNCS.advisor_focus_sell = function(e)
     focus_card_in_area(res.sell_card, G.jokers)
 end
 
-G.FUNCS.advisor_sort_jokers = function(e)
-    local res = BALATRO_ADVISOR.result
-    if not res or not res.joker_opt or not res.joker_opt.order or not G.jokers then return end
-    if #res.joker_opt.order ~= #G.jokers.cards then return end
+local function apply_joker_order(joker_opt)
+    if not joker_opt or not joker_opt.order or not G.jokers then return end
+    if #joker_opt.order ~= #G.jokers.cards then return end
 
     -- Only apply an exact permutation of the current Jokers: an order that repeats or omits a
     -- Joker would silently remove one from play.
     local present = {}
     for _, j in ipairs(G.jokers.cards) do present[j] = true end
     local seen = {}
-    for _, j in ipairs(res.joker_opt.order) do
+    local changed = false
+    for i, j in ipairs(joker_opt.order) do
         if not present[j] or seen[j] then return end
         seen[j] = true
+        if G.jokers.cards[i] ~= j then changed = true end
     end
+    if not changed then return end
 
-    for i, j in ipairs(res.joker_opt.order) do
+    for i, j in ipairs(joker_opt.order) do
         G.jokers.cards[i] = j
     end
     G.jokers:set_ranks()
@@ -1305,12 +1358,69 @@ G.FUNCS.advisor_sort_jokers = function(e)
     BALATRO_ADVISOR.last_sig = nil
 end
 
+G.FUNCS.advisor_sort_jokers = function(e)
+    local res = BALATRO_ADVISOR.result
+    apply_joker_order(res and res.joker_opt)
+end
+
+---------------------------------------------------------------------------------------------------
+-- [1] preselects the advisor's recommended step, [Space] confirms it (see quick_actions.lua)
+---------------------------------------------------------------------------------------------------
+QA.init({
+    get_mode = get_active_mode,
+    signature = compute_state_signature,
+    highlight = highlight_cards,
+    order_hand = apply_card_order_in_hand,
+    focus = focus_card_in_area,
+    sort_jokers = apply_joker_order,
+    render = function()
+        if BALATRO_ADVISOR.hud and not BALATRO_ADVISOR.headless then BALATRO_ADVISOR.render_hud() end
+    end,
+    -- is the advice on screen for the state the game is in right now?
+    fresh = function(mode)
+        return BALATRO_ADVISOR.result ~= nil
+            and BALATRO_ADVISOR.co == nil
+            and (BALATRO_ADVISOR.delay_timer or 0) <= 0
+            and BALATRO_ADVISOR.result_sig ~= nil
+            and BALATRO_ADVISOR.result_sig == compute_state_signature(mode)
+    end,
+})
+
+-- Panel buttons: clicking one preselects its step, exactly like its hotkey. If the step cannot be
+-- armed (advice still updating), fall back to just highlighting.
+local function arm_or(src, fallback)
+    if not QA.arm_src(src) then fallback() end
+end
+
+G.FUNCS.advisor_arm_play = function(e) arm_or("play", G.FUNCS.advisor_select_play) end
+G.FUNCS.advisor_arm_second = function(e)
+    arm_or("second", function()
+        local res = BALATRO_ADVISOR.result
+        if res and (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
+            G.FUNCS.advisor_select_farm()
+        elseif res and res.action == "DIG_PLAY" and res.best_dig then
+            G.FUNCS.advisor_select_dig()
+        elseif res and res.best_discard and (res.discards_left or 0) > 0 then
+            G.FUNCS.advisor_select_discard()
+        end
+    end)
+end
+G.FUNCS.advisor_arm_cons = function(e) arm_or("cons", G.FUNCS.advisor_prep_consumable) end
+G.FUNCS.advisor_arm_buy = function(e) arm_or("buy", G.FUNCS.advisor_focus_buy) end
+G.FUNCS.advisor_arm_sell = function(e) arm_or("sell", G.FUNCS.advisor_focus_sell) end
+G.FUNCS.advisor_arm_pick = function(e) arm_or("pick", G.FUNCS.advisor_prep_pack_pick) end
+G.FUNCS.advisor_arm_recommended = function(e) QA.press("1") end
+
 G.FUNCS.advisor_toggle_collapse = function(e)
     BALATRO_ADVISOR.collapsed = not BALATRO_ADVISOR.collapsed
     BALATRO_ADVISOR.render_hud()
 end
 
--- Keyboard shortcuts: [1] Play/Buy/Pack, [2] Discard/Dig/Farm/Sell, [3] Sort/BP Micro, [4] Prep Tarot/Planet, [H] Hide/Show, [P] Toggle Calculator, [M] Ante8/Endless Mode
+-- Keyboard shortcuts:
+--   [1] preselect the advisor's recommended step     [Space] confirm the preselected step
+--   [2] preselect the alternative (discard <-> play, sell <-> buy)
+--   [3] Sort Jokers / BP Micro    [4] Prep the suggested consumable
+--   [H] Hide/Show    [P] Toggle Calculator    [M] Ante8/Endless Mode
 local orig_key_press = Controller.key_press_update
 function Controller:key_press_update(key, dt)
     orig_key_press(self, key, dt)
@@ -1331,39 +1441,12 @@ function Controller:key_press_update(key, dt)
 
     if key == "h" then
         G.FUNCS.advisor_toggle_collapse()
-        return
-    end
-    if key == "3" then
+    elseif key == "3" then
         G.FUNCS.advisor_sort_jokers()
-        return
-    end
-
-    local res = BALATRO_ADVISOR.result
-    if mode == "HAND" then
-        if key == "1" then
-            G.FUNCS.advisor_select_play()
-        elseif key == "2" then
-            if res and (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
-                G.FUNCS.advisor_select_farm()
-            elseif res and res.action == "DIG_PLAY" and res.best_dig then
-                G.FUNCS.advisor_select_dig()
-            elseif res and res.best_discard and res.discards_left > 0 then
-                G.FUNCS.advisor_select_discard()
-            end
-        elseif key == "4" and res and res.cons_rec then
-            G.FUNCS.advisor_prep_consumable()
-        end
-    elseif mode == "SHOP" or mode == "BUFFOON_PACK" then
-        if key == "1" and res and res.buy_card then
-            G.FUNCS.advisor_focus_buy()
-        elseif key == "2" and res and res.sell_card then
-            G.FUNCS.advisor_focus_sell()
-        end
-    elseif mode ~= "BLIND_SELECT" then
-        -- Arcana / Celestial / Spectral / Standard packs
-        if key == "1" and res and res.action == "PICK" and res.pick_card then
-            G.FUNCS.advisor_prep_pack_pick()
-        end
+    elseif key == "1" or key == "2" or (key == "4" and mode == "HAND") then
+        QA.press(key)
+    elseif key == "space" and mod_config.space_confirm ~= false then
+        QA.confirm()
     end
 end
 
@@ -1426,6 +1509,7 @@ function Game:update(dt)
 
     local mode = get_active_mode()
     if not mode then
+        QA.reset()
         if BALATRO_ADVISOR.hud then
             BALATRO_ADVISOR.hide_hud()
         end
@@ -1443,6 +1527,7 @@ function Game:update(dt)
     if BALATRO_ADVISOR.sig_poll_timer <= 0 or BALATRO_ADVISOR.mode ~= mode then
         BALATRO_ADVISOR.sig_poll_timer = 0.10
         local sig = compute_state_signature(mode)
+        QA.on_state(mode, sig)
         if sig and sig ~= BALATRO_ADVISOR.last_sig then
             BALATRO_ADVISOR.mode = mode
             BALATRO_ADVISOR.last_sig = sig
@@ -1451,6 +1536,8 @@ function Game:update(dt)
             BALATRO_ADVISOR.delay_timer = (mode == "HAND") and 0.10 or 0.20
         end
     end
+
+    QA.update()
 
     if BALATRO_ADVISOR.delay_timer > 0 then
         BALATRO_ADVISOR.delay_timer = BALATRO_ADVISOR.delay_timer - (dt or 0.016)
@@ -1475,12 +1562,14 @@ function Game:update(dt)
 
         if not ok then
             BALATRO_ADVISOR.co = nil
+            BALATRO_ADVISOR.result_sig = nil
             BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
-            sendErrorMessage("BalatroAdvisor v3.1 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            sendErrorMessage("BalatroAdvisor v3.2 coroutine error: " .. tostring(res), "BalatroAdvisor")
             BALATRO_ADVISOR.render_hud()
         elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
             BALATRO_ADVISOR.co = nil
             BALATRO_ADVISOR.result = res
+            BALATRO_ADVISOR.result_sig = BALATRO_ADVISOR.co_sig
             if res then
                 BALATRO_ADVISOR.render_hud()
             else
@@ -1496,4 +1585,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v3.1 loaded (FastSim scoring + round solver + boss-clear shop model)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v3.2 loaded (all 15 decks + higher stakes + FastSim + quick actions)!", "BalatroAdvisor")

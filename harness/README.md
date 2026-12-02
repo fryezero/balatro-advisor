@@ -36,6 +36,7 @@ Useful options:
 | `--advisor DIR` / `--harness-mod DIR` | Use a frozen copy of the advisor / autopilot, to keep a series comparable |
 | `--deck NAME` / `--stake N` | Deck and stake (default Red Deck, White Stake) |
 | `--trace` | Also log every purchase, consumable use and hand |
+| `--keys` | Play through the `[1]` / `[Space]` hotkeys instead of pressing buttons directly (tests the hotkey flow) |
 | `--show` | Do not minimise the windows |
 
 A full run takes roughly 5 seconds per instance, so 200 runs take about 4 minutes on 6 cores.
@@ -55,6 +56,23 @@ A full run takes roughly 5 seconds per instance, so 200 runs take about 4 minute
 `summarize.py` prints, per file: win rate with a 95% interval, average ante, average blinds passed
 (24 means the ante-8 boss was beaten), where the losses happened, and how often the game's score fell
 outside the advisor's predicted range. Given two files it also compares them seed by seed.
+
+`autopsy.py` buckets every loss automatically (`dc_unrerolled`, `died_rich_20`, `zero_xmult_late`,
+`early_skip_death`, `close_loss_80`, boss categories) and supports two-file before/after comparisons:
+```bash
+python3 harness/autopsy.py harness/results/val_new.jsonl harness/results/my-change.jsonl
+```
+
+`matrix.sh` runs a low-CPU multi-stake / multi-deck benchmark matrix (Red White, Red Gold, Plasma
+White, Black White) and prints a combined summary + autopsy:
+```bash
+harness/matrix.sh --runs 12 --parallel 3 --label my-change
+```
+
+`all_decks.sh` benchmarks all 15 vanilla decks (plus optional Red Gold Stake) in one command:
+```bash
+harness/all_decks.sh --runs 20 --parallel 4 --nice 15 --label my-change --start 2001
+```
 
 Sampling noise is large: with 200 runs the win rate is only known to about ±7 points, and "blinds
 passed" to about ±0.5. Treat differences smaller than that as nothing.

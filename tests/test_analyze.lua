@@ -99,4 +99,112 @@ r = Engine.analyze()
 check("The Mouth locked to Pair with 9 cards: plays a Pair", r and r.best_play.hand_name == "Pair" and r.best_play.ev > 0,
     r and (r.best_play.hand_name .. " " .. tostring(r.best_play.ev) .. " | " .. names(r.best_play.cards)))
 
+-- 7. Deliberate safe scaling-hand farm: Green Joker with guaranteed winning hand + spare card farms +1 Mult first when econ is built
+setup({ hand = { "14S", "14H", "14C", "14D", "13S", "7H", "5C", "2D" }, needed = 300, hands_left = 4, discards_left = 0,
+    jokers = { J("j_green_joker", { mult = 5, extra = { hand_add = 1, discard_sub = 1 } }) } })
+G.GAME.dollars = 25
+r = Engine.analyze()
+check("Green Joker safe pre-win scaling farm plays 1 spare card first", r and r.action == "FARM_PLAY" and r.farm_rec and #r.farm_rec.cards == 1,
+    r and (r.action .. " | " .. tostring(r.reason)))
+
+-- 8. The Serpent: discarding 1 card (+2 net hand size) is generated and prioritized on a weak hand
+setup({ hand = { "2S", "4H", "7C", "9D", "11S", "13H", "3C", "6D" }, needed = 1200, blind = "The Serpent", hands_left = 3, discards_left = 2 })
+r = Engine.analyze()
+check("The Serpent: recommends discarding to grow hand size", r and r.action == "DISCARD" and r.best_discard ~= nil,
+    r and (r.action .. " | " .. tostring(r.reason)))
+
+-- 9. The Eye: plan_eye runs cleanly and never picks an already-played hand type
+setup({ hand = { "14S", "14H", "13S", "13H", "13C", "7D", "5C", "2D" }, needed = 2000, blind = "The Eye", hands_left = 3, discards_left = 0,
+    jokers = { J("j_jolly", { t_mult = 8, type = "Pair" }) } })
+G.GAME.hands["Full House"].played_this_round = 1
+r = Engine.analyze()
+check("The Eye: skips already-played Full House type", r and r.best_play and r.best_play.hand_name ~= "Full House",
+    r and (r.best_play and r.best_play.hand_name or "nil"))
+
+-- 10. Regression: ConsumableAdvisor must NEVER yield while live G.hand cards or G.GAME.hands are patched!
+-- (Previously eval_patched_hand yielded inside with_patched_cards; abandoning the coroutine left a
+--  corrupted Glass card in G.hand with ability.extra = nil, crashing SMODS.pseudorandom_probability.)
+local Cons = assert(loadfile(mod .. "/consumable_advisor.lua"))()
+setup({ hand = { "14S", "14H", "13S", "12H", "11C", "7D", "5C", "2D" }, needed = 500, hands_left = 1, discards_left = 0 })
+local base_center = { key = "c_base", name = "Default Base", effect = "Base", config = {} }
+for _, c in ipairs(G.hand.cards) do c.config = { center = base_center } end
+G.P_CENTERS = {
+    m_glass = { key = "m_glass", name = "Glass Card", effect = "Glass Card", config = { Xmult = 2, extra = 4 } },
+    m_steel = { key = "m_steel", name = "Steel Card", effect = "Steel Card", config = { h_x_mult = 1.5 } },
+}
+G.consumeables.cards = {
+    { config = { center = { key = "c_justice", name = "Justice" } }, ability = { set = "Tarot", name = "Justice" }, facing = "front" },
+    { config = { center = { key = "c_chariot", name = "The Chariot" } }, ability = { set = "Tarot", name = "The Chariot" }, facing = "front" },
+    { config = { center = { key = "c_mercury", name = "Mercury" } }, ability = { set = "Planet", name = "Mercury", consumeable = { hand_type = "Pair" } }, facing = "front" },
+}
+local base_play = Engine.find_best_play(G.hand.cards, {}, false, Engine.get_joker_info({}), 500, 1)
+local fake_t = 0
+love = { timer = { getTime = function() fake_t = fake_t + 0.01; return fake_t end } }
+Engine.set_yield_enabled(true)
+local co = coroutine.create(function()
+    return Cons.analyze(Engine, G.hand.cards, {}, base_play, 500, 1, 0)
+end)
+local yields, leaked_card, leaked_hand = 0, false, false
+while coroutine.status(co) ~= "dead" do
+    Engine.reset_frame_budget()
+    local ok_co, res_co = coroutine.resume(co)
+    assert(ok_co, tostring(res_co))
+    if coroutine.status(co) == "suspended" then
+        yields = yields + 1
+        for _, c in ipairs(G.hand.cards) do
+            if c.config.center ~= base_center or c.ability.effect ~= "Base" then leaked_card = true end
+        end
+        if G.GAME.hands["Pair"].level ~= 1 then leaked_hand = true end
+    end
+end
+Engine.set_yield_enabled(false)
+love = nil
+check("ConsumableAdvisor never yields with patched G.hand or hands", yields >= 1 and not leaked_card and not leaked_hand,
+    string.format("yields=%d leaked_card=%s leaked_hand=%s", yields, tostring(leaked_card), tostring(leaked_hand)))
+
+-- 11. Ride the Bus (+0 Mult): generates & picks non-face Two Pair (10s+9s) so no face card scores!
+setup({ hand = { "13S", "13H", "10S", "10H", "9C", "9D", "3C", "2D" }, needed = 500, hands_left = 4, discards_left = 0,
+    jokers = { J("j_ride_the_bus", { mult = 0, extra = 1 }) } })
+r = Engine.analyze()
+check("Ride the Bus (+0 Mult): picks non-face Two Pair (face_scored=false)", r and r.best_play and not r.best_play.face_scored,
+    r and (tostring(r.best_play.hand_name) .. ": " .. names(r.best_play.cards)))
+
+-- 12. Boss Sell: recommends selling Luchador when facing lethal Boss Blind
+local luch = J("j_luchador", {})
+setup({ hand = { "13S", "13H", "12S", "12H", "11C", "11D", "13C", "12D" }, needed = 15000, hands_left = 1, discards_left = 0,
+    blind = "The Plant", jokers = { luch, J("j_photograph", { extra = 2 }), J("j_hanging_chad", { extra = 2 }) } })
+G.GAME.blind.boss = true
+for _, c in ipairs(G.hand.cards) do c.debuff = true end
+r = Engine.analyze()
+check("Boss Sell: recommends selling Luchador on lethal The Plant", r and r.boss_sell == luch, r and tostring(r.boss_tip))
+
+-- 13. Boss Sell: recommends selling weakest non-eternal Joker on Verdant Leaf when cards debuffed
+local weak_leaf = J("j_golden", { extra = 4 })
+weak_leaf.sell_cost = 3
+local carry_leaf = J("j_cavendish", { extra = { odds = 1000, Xmult = 3 } })
+carry_leaf.sell_cost = 2
+setup({ hand = { "14S", "14H", "14C", "13S", "13H", "9D", "7C", "5D" }, needed = 1000, hands_left = 1, discards_left = 0,
+    blind = "Verdant Leaf", jokers = { weak_leaf, carry_leaf } })
+G.GAME.blind.boss = true
+for _, c in ipairs(G.hand.cards) do c.debuff = true end
+r = Engine.analyze()
+check("Boss Sell: sells weakest Joker on Verdant Leaf to un-debuff", r and r.boss_sell == weak_leaf, r and tostring(r.boss_tip))
+
+-- 14. Cerulean Bell forced_selection: ConsumableAdvisor respects forced card on 1-target Tarots
+setup({ hand = { "14S", "14H", "13S", "12H", "10C", "7D", "5C", "2D" }, needed = 500, hands_left = 1, discards_left = 0, blind = "Cerulean Bell" })
+G.hand.cards[8].ability.forced_selection = true
+G.P_CENTERS = { m_glass = { key = "m_glass", name = "Glass Card", effect = "Glass Card", config = { Xmult = 2, extra = 4 } } }
+G.consumeables.cards = { { config = { center = { key = "c_justice", name = "Justice" } }, ability = { set = "Tarot", name = "Justice" }, facing = "front" } }
+local cb_play = Engine.find_best_play(G.hand.cards, {}, false, Engine.get_joker_info({}), 500, 1)
+local cb_rec = Cons.analyze(Engine, G.hand.cards, {}, cb_play, 500, 1, 0)
+local cb_ok = (cb_rec == nil) or (cb_rec.targets and #cb_rec.targets == 1 and cb_rec.targets[1] == G.hand.cards[8])
+check("Cerulean Bell: ConsumableAdvisor respects forced_selection", cb_ok, cb_rec and (cb_rec.name .. " on " .. names(cb_rec.targets)) or "nil (safe)")
+
+-- 15. Junk-dump (6b) guard: never dumps a 5th card when holding Square Joker
+setup({ hand = { "14S", "14H", "13S", "13H", "9C", "7D", "4C", "2D" }, needed = 5000, hands_left = 3, discards_left = 0,
+    jokers = { J("j_square", { extra = { chips = 16, chip_mod = 4 } }) } })
+r = Engine.analyze()
+check("Junk-dump guard: never dumps 5th card with Square Joker", r and r.best_play and #r.best_play.cards <= 4,
+    r and (tostring(#r.best_play.cards) .. " cards: " .. names(r.best_play.cards)))
+
 os.exit(fails == 0 and 0 or 1)

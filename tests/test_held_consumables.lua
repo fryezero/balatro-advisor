@@ -73,4 +73,56 @@ check("Emperor, one slot free", "c_emperor", { hand = hand, cons = { T("c_empero
 check("Perkeo with a single consumable", nil, { hand = hand, cons = { mars }, jokers = { J("j_perkeo") } })
 check("Wheel of Fortune, plain Jokers", "c_wheel_of_fortune", { hand = hand, cons = { T("c_wheel_of_fortune", "The Wheel of Fortune") }, jokers = { J("j_joker") } })
 check("Wheel of Fortune, no Jokers", nil, { hand = hand, cons = { T("c_wheel_of_fortune", "The Wheel of Fortune") } })
+
+-- 6. Boss-prep holding: hold Justice (Glass) on Small Blind when The Wall is this Ante's Boss!
+setup({ hand = hand, cons = { T("c_justice", "Justice") } })
+G.GAME.blind = { name = "Small Blind", boss = false }
+G.GAME.round_resets.blind_choices = { Boss = "bl_wall" }
+local held_j = Pack.analyze_held_consumables(Engine, hand, { protect = {} })
+if held_j ~= nil then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", held_j == nil and "ok" or "FAIL", "Justice held on Small Blind before The Wall", held_j and held_j.name or "hold (nil)"))
+
+-- 7. Standard Pack skips plain deck-bloat card when not holding Hologram
+setup({ hand = {}, cons = {} })
+G.pack_cards = { cards = { card(7, "Clubs"), card(5, "Diamonds") } }
+local sp = Pack.analyze(Engine, "STANDARD_PACK")
+if not (sp and sp.action == "SKIP") then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", (sp and sp.action == "SKIP") and "ok" or "FAIL", "Standard Pack skips plain bloat without Hologram", sp and sp.action or "nil"))
+
+-- 8. Death target-quality scaling: $20 Hermit beats Death on plain cards, but Red Seal Poly beats Hermit
+local plain_hand = { card(14, "Spades"), card(9, "Hearts"), card(4, "Clubs"), card(2, "Diamonds") }
+setup({ hand = plain_hand, cons = {}, dollars = 20 })
+local p_hermit = T("c_hermit", "The Hermit")
+local p_death = T("c_death", "Death")
+G.pack_cards = { cards = { p_hermit, p_death } }
+local ap1 = Pack.analyze(Engine, "TAROT_PACK")
+if not (ap1 and ap1.pick_card == p_hermit) then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", (ap1 and ap1.pick_card == p_hermit) and "ok" or "FAIL", "Arcana Pack: $20 Hermit beats Death on plain hand", ap1 and ap1.headline or "nil"))
+
+local god_card = card(13, "Hearts"); god_card.seal = "Red"; god_card.edition = { polychrome = true }
+setup({ hand = { god_card, card(2, "Clubs"), card(3, "Diamonds"), card(4, "Spades") }, cons = {}, dollars = 20 })
+G.pack_cards = { cards = { p_hermit, p_death } }
+local ap2 = Pack.analyze(Engine, "TAROT_PACK")
+if not (ap2 and ap2.pick_card == p_death) then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", (ap2 and ap2.pick_card == p_death) and "ok" or "FAIL", "Arcana Pack: Death on Red Seal Poly beats Hermit", ap2 and ap2.headline or "nil"))
+
+-- 9. Soul smart sell: sells plain Joker ($2) instead of $1 Rental Blueprint when slots are full
+local bp_j = { config = { center = { key = "j_blueprint", name = "Blueprint" } }, ability = { set = "Joker", name = "Blueprint", rental = true }, sell_cost = 1 }
+local weak_j = { config = { center = { key = "j_joker", name = "Joker" } }, ability = { set = "Joker", name = "Joker" }, sell_cost = 2 }
+setup({ hand = plain_hand, cons = {}, jokers = { bp_j, weak_j } })
+G.jokers.config = { card_limit = 2 }
+local soul = { config = { center = { key = "c_soul", name = "The Soul" } }, ability = { set = "Spectral", name = "The Soul" }, facing = "front" }
+G.pack_cards = { cards = { soul } }
+local sp_soul = Pack.analyze(Engine, "TAROT_PACK")
+if not (sp_soul and sp_soul.sell_card == weak_j) then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", (sp_soul and sp_soul.sell_card == weak_j) and "ok" or "FAIL", "Soul sells weak Joker instead of $1 Blueprint", sp_soul and sp_soul.sell_card and sp_soul.sell_card.ability.name or "nil"))
+
+-- 10. Unplayed rare hand (Lv.2 Straight Flush, played=0) must not hijack primary_hand from Pair (played=3)
+setup({ hand = plain_hand, cons = {} })
+G.GAME.hands["Pair"].played = 3
+G.GAME.hands["Straight Flush"] = { played = 0, level = 2, visible = true }
+local prof = Pack.get_build_profile(Engine)
+if not (prof and prof.primary_hand == "Pair") then fails = fails + 1 end
+print(string.format("%-4s %-46s -> %s", (prof and prof.primary_hand == "Pair") and "ok" or "FAIL", "Lv.2 unplayed Straight Flush doesn't hijack Pair", prof and prof.primary_hand or "nil"))
+
 print(fails == 0 and "ALL PASS" or (fails .. " FAILED")); os.exit(fails == 0 and 0 or 1)

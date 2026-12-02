@@ -46,6 +46,97 @@ local BOSS_TIPS = {
     bl_pillar      = "Cards played earlier this Ante are debuffed!",
 }
 
+local BOSS_ROUND_FACTOR = {
+    bl_eye = 0.65,
+    bl_mouth = 0.70,
+    bl_flint = 0.55,
+    bl_plant = 0.85, bl_club = 0.80, bl_goad = 0.80, bl_window = 0.80, bl_head = 0.80,
+    bl_pillar = 0.85,
+    bl_manacle = 0.90,
+    bl_psychic = 0.95,
+    bl_arm = 0.90,
+    bl_hook = 0.92, bl_fish = 0.92, bl_house = 0.90, bl_wheel = 0.90, bl_mark = 0.90,
+    bl_final_bell = 0.85, bl_final_heart = 0.80, bl_final_leaf = 0.60, bl_final_acorn = 0.90,
+}
+
+local function deterministic_seed(ante, boss_key)
+    local s = tostring(G and G.GAME and G.GAME.pseudorandom and G.GAME.pseudorandom.seed or "BAL") .. ":" .. tostring(ante) .. ":" .. tostring(boss_key or "")
+    local h = 2166136261
+    for i = 1, #s do
+        h = ((h * 16777619) + s:byte(i)) % 2147483646
+    end
+    return math.max(1, h)
+end
+
+-- Simulate actual probability of clearing the upcoming Boss Blind using Engine.build_outlook
+function BlindAdvisor.simulate_boss_clear(Engine, boss_key, ante, jokers, jinfo)
+    if not Engine or not Engine.build_outlook or not Engine.outlook_p then return nil, nil, nil end
+    if not G or not G.playing_cards or #G.playing_cards < 5 then return nil, nil, nil end
+
+    local boss_def = boss_key and G.P_BLINDS and G.P_BLINDS[boss_key]
+    local boss_mult = (boss_def and tonumber(boss_def.mult)) or 2
+    local ante_scaling = (G.GAME and G.GAME.starting_params and tonumber(G.GAME.starting_params.ante_scaling)) or 1
+    local base_ante_chips = (type(get_blind_amount) == "function") and tonumber(get_blind_amount(ante)) or (300 * (2 ^ math.max(0, ante - 1)))
+    local boss_target = math.max(300, (base_ante_chips or 300) * boss_mult * ante_scaling)
+
+    local hands = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.hands) or 4
+    local discards = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.discards) or 3
+    local eff_hands, boss_discards = hands, discards
+    local factor = (boss_key and BOSS_ROUND_FACTOR[boss_key]) or 1
+    local boss_debuff, boss_blind, hand_size_delta = nil, nil, 0
+
+    if boss_key then
+        local suit = ({ bl_club = "Clubs", bl_goad = "Spades", bl_head = "Hearts", bl_window = "Diamonds" })[boss_key]
+        if suit then
+            boss_debuff = function(c) return c.base and c.base.suit == suit and not (c.ability and c.ability.effect == "Stone Card") end
+        elseif boss_key == "bl_plant" then
+            local has_par = jinfo and jinfo.has_pareidolia
+            boss_debuff = function(c)
+                if c.ability and c.ability.effect == "Stone Card" then return false end
+                return has_par or (c.base and (c.base.id == 11 or c.base.id == 12 or c.base.id == 13))
+            end
+        elseif boss_key == "bl_flint" or boss_key == "bl_arm" or boss_key == "bl_hook" or boss_key == "bl_needle" or boss_key == "bl_eye" then
+            boss_blind = { name = (boss_def and boss_def.name) or "" }
+        elseif boss_key == "bl_manacle" then
+            hand_size_delta = -1
+        end
+        if (boss_debuff or boss_blind or hand_size_delta ~= 0) and boss_key ~= "bl_eye" then factor = 1 end
+        if boss_key == "bl_needle" then eff_hands = 1 end
+        if boss_key == "bl_water" then boss_discards = 0 end
+    end
+
+    local lineup = jokers or {}
+    if #lineup >= 2 and Engine.optimize_jokers then
+        -- Use a quick sample hand to ensure Jokers are in optimal order for the boss estimate
+        local sample_h = {}
+        local hsz = math.min((G.hand and G.hand.config and G.hand.config.card_limit) or 8, #G.playing_cards)
+        for i = 1, hsz do
+            sample_h[i] = setmetatable({ facing = "front" }, { __index = G.playing_cards[i] })
+        end
+        local bp = Engine.find_best_play and Engine.find_best_play(sample_h, lineup, true, jinfo, boss_target, eff_hands, boss_discards, true, true)
+        if bp and bp.cards then
+            local ok, opt = pcall(Engine.optimize_jokers, bp.cards, sample_h, lineup, true)
+            if ok and opt and opt.order and #opt.order == #lineup then lineup = opt.order end
+        end
+    end
+
+    local linfo = Engine.get_joker_info(lineup)
+    local target_adj = boss_target / factor
+    local ob = Engine.build_outlook(lineup, linfo, target_adj, hands, discards, {
+        deck = G.playing_cards,
+        neutral_blind = not boss_blind,
+        blind = boss_blind,
+        debuff = boss_debuff,
+        hand_size_delta = hand_size_delta,
+        seed = deterministic_seed(ante, boss_key),
+        samples = 16,
+        cands = 1,
+    })
+    if not ob then return nil, nil, boss_target end
+    local p0, f0 = Engine.outlook_p(ob, target_adj, eff_hands, boss_discards)
+    return p0, f0, boss_target
+end
+
 local function count_double_tags()
     local n = 0
     if G and G.GAME and G.GAME.tags then
@@ -104,6 +195,12 @@ function BlindAdvisor.assess_boss_threat(boss_key, prof)
     return "LOW", BOSS_TIPS[boss_key] or (G.P_BLINDS[boss_key].name or "Boss Blind")
 end
 
+-- S-tier tags worth cashing stacked Double Tags (Anaglyph Deck!) on
+local ANAGLYPH_CASHOUT_TAGS = {
+    tag_negative = true, tag_polychrome = true, tag_investment = true, tag_economy = true, tag_voucher = true,
+    tag_charm = true, tag_ethereal = true, tag_orbital = true, tag_handy = true, tag_garbage = true, tag_skip = true,
+}
+
 -- Value a specific Skip Tag in equivalent "shop+round points" (baseline cost of skipping is ~35-55 pts)
 local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, double_tags)
     local tag_def = G and G.P_TAGS and G.P_TAGS[tag_key]
@@ -111,7 +208,13 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
     local ante = prof.ante
     local dollars = prof.dollars
     local free_slots = prof.free_joker_slots
-    local mult = 1 + math.min(2, double_tags) * 0.75 -- existing Double Tag boosts skip payoff!
+    local deck_name = (G and G.GAME and G.GAME.selected_back and G.GAME.selected_back.name) or ""
+    local stake = (G and G.GAME and tonumber(G.GAME.stake)) or 1
+    local is_anaglyph = (deck_name == "Anaglyph Deck")
+    local is_painted = (deck_name == "Painted Deck")
+    -- Only multiply Double Tag payoff for S-tier stackable tags; don't waste stacked Double Tags on junk!
+    local good_stack = ANAGLYPH_CASHOUT_TAGS[tag_key] == true
+    local mult = good_stack and (1 + math.min(3, double_tags) * 0.75) or 1
 
     local val = 0
     local note = ""
@@ -121,29 +224,31 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         val = (ante <= 2 and 78 or (ante <= 4 and 54 or 38)) * mult
         note = "+$25 after Boss!"
     elseif tag_key == "tag_negative" then
-        -- Free Negative Joker (+1 Joker slot!)
+        -- Free Negative Joker (+1 Joker slot! Extra huge on Painted Deck & Anaglyph!)
         val = (ante >= 2 and 66 or 58) * mult
         if free_slots <= 0 then val = val + 12 end
+        if is_painted then val = val + 16 end
         note = "Free Negative Joker (+1 slot!)"
     elseif tag_key == "tag_polychrome" then
-        val = ((ante <= 3 and 58 or 36) + (free_slots > 0 and 10 or -15)) * mult
+        val = ((ante <= 3 and 52 or 34) + (free_slots > 0 and 8 or -16)) * mult
         note = "Free Polychrome (1.5x) Joker"
     elseif tag_key == "tag_rare" then
-        val = ((ante <= 2 and 56 or 38) + (free_slots > 0 and 8 or -18)) * mult
-        note = "Free Rare Joker in next shop"
+        -- Random Rare in Ante 1-2 often doesn't score immediately (57% WR in benchmarks vs 70% avg)
+        val = ((ante <= 2 and 38 or 34) + (free_slots > 0 and 6 or -18)) * mult
+        note = "Free Rare Joker in next shop (high variance)"
     elseif tag_key == "tag_holo" then
         val = (ante == 1 and 56 or (ante == 2 and 40 or 18)) * mult
         note = "Free Holographic (+10M) Joker"
     elseif tag_key == "tag_foil" then
-        val = (ante == 1 and 50 or (ante == 2 and 34 or 16)) * mult
+        val = (ante == 1 and ((deck_name == "Plasma Deck") and 66 or 50) or (ante == 2 and ((deck_name == "Plasma Deck") and 48 or 34) or 16)) * mult
         note = "Free Foil (+50C) Joker"
     elseif tag_key == "tag_uncommon" then
-        val = (ante == 1 and blind_type == "Small" and 44 or 24) * mult
+        val = (ante == 1 and blind_type == "Small" and 34 or 20) * mult
         note = "Free Uncommon Joker"
     elseif tag_key == "tag_coupon" then
         -- Next shop initial cards & packs are FREE!
-        local broke_bonus = (dollars <= 10) and 16 or 0
-        val = ((ante <= 2 and 52 or 34) + broke_bonus) * mult
+        local broke_bonus = (dollars <= 8) and 14 or 0
+        val = ((ante <= 2 and 44 or 30) + broke_bonus) * mult
         note = "Next shop cards & packs FREE!"
     elseif tag_key == "tag_charm" then
         -- Free Mega Arcana Pack (pick 2 of 5, chance of Soul!)
@@ -157,7 +262,7 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         val = ((ante <= 2 and free_slots >= 2) and 52 or (free_slots >= 1 and 32 or 10)) * mult
         note = "Free Mega Buffoon Pack (2 Jokers)"
     elseif tag_key == "tag_meteor" then
-        val = (32 + (prof.has_constellation and 20 or 0)) * mult
+        val = (32 + (prof.has_constellation and 20 or 0) + ((G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_telescope) and 14 or 0)) * mult
         note = "Free Mega Celestial Pack (2 Planets)"
     elseif tag_key == "tag_standard" then
         val = (prof.has_hologram and 64 or 16) * mult
@@ -168,16 +273,16 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         note = string.format("Instant +$%d (doubles cash!)", gain)
     elseif tag_key == "tag_handy" then
         local gain = (G.GAME and G.GAME.hands_played or 0) * 1
-        val = (gain * 2.1) * mult
+        val = (gain * 2.1) * (gain >= 12 and mult or 1)
         note = string.format("Instant +$%d ($1/hand played)", gain)
     elseif tag_key == "tag_garbage" then
         local gain = (G.GAME and G.GAME.unused_discards or 0) * 1
-        val = (gain * 2.1) * mult
+        val = (gain * 2.1) * (gain >= 12 and mult or 1)
         note = string.format("Instant +$%d ($1/unused discard)", gain)
     elseif tag_key == "tag_skip" then
         local skips = (G.GAME and G.GAME.skips or 0) + 1
         local gain = skips * 5
-        val = (gain * 2.0) * mult
+        val = (gain * 2.0) * (gain >= 15 and mult or 1)
         note = string.format("Instant +$%d ($5 x %d skips)", gain, skips)
     elseif tag_key == "tag_orbital" then
         local orb_hand = G.GAME and G.GAME.orbital_choices and G.GAME.orbital_choices[ante] and G.GAME.orbital_choices[ante][blind_type]
@@ -185,10 +290,10 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
             val = 66 * mult
             note = "+3 Levels to " .. orb_hand .. " (MAIN HAND!)"
         elseif orb_hand and (prof.hand_scores[orb_hand] or 0) >= 14 then
-            val = 44 * mult
+            val = 44 * (double_tags >= 1 and 1 or mult)
             note = "+3 Levels to " .. orb_hand
         else
-            val = 14 * mult
+            val = 14
             note = "+3 Levels to " .. tostring(orb_hand or "off-build hand")
         end
     elseif tag_key == "tag_voucher" then
@@ -197,7 +302,9 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
     elseif tag_key == "tag_boss" then
         local has_reroll = G.GAME and G.GAME.used_vouchers and (G.GAME.used_vouchers.v_retcon or (G.GAME.used_vouchers.v_directors_cut and not G.GAME.round_resets.boss_rerolled))
         local has_disable = prof.jinfo.by_key["j_chicot"] or prof.jinfo.by_key["j_luchador"]
-        if boss_threat == "DANGER" and not has_reroll and not has_disable then
+        local num_j = #(G.jokers and G.jokers.cards or {})
+        -- Never skip Ante 1 or with 0 Jokers just to reroll a 600-chip Boss into another 600-chip Boss!
+        if boss_threat == "DANGER" and ante >= 2 and num_j >= 1 and not has_reroll and not has_disable then
             val = 85
             note = "Rerolls deadly Boss Blind!"
         else
@@ -218,14 +325,25 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         val = (blind_type == "Big" and (boss_key == "bl_manacle" or boss_key == "bl_wall" or boss_key == "bl_final_vessel" or prof.jinfo.has_baron)) and 52 or 22
         note = "+3 hand size next round"
     elseif tag_key == "tag_d_six" then
-        val = ((dollars >= 22 or prof.jinfo.by_key["j_flash"]) and 44 or 16) * mult
+        val = ((dollars >= 22 or prof.jinfo.by_key["j_flash"]) and 44 or 16)
         note = "Rerolls start at $0 next shop"
     elseif tag_key == "tag_top_up" then
         val = (ante == 1 and free_slots >= 2 and dollars <= 6) and 40 or 14
         note = "2 random Common Jokers"
     else
-        val = 25 * mult
+        val = 25
         note = name
+    end
+
+    -- Anaglyph / Double Tag protection: don't burn stacked Double Tags on mediocre tags!
+    if double_tags >= 1 and not good_stack and tag_key ~= "tag_double" and tag_key ~= "tag_boss" then
+        val = val - (is_anaglyph and 22 or 16) * math.min(3, double_tags)
+        note = note .. " (saves Double Tag!)"
+    end
+
+    -- Gold/Orange Stake: Joker-generating tags can roll Rental/Perishable, making them much riskier!
+    if stake >= 7 and (tag_key == "tag_rare" or tag_key == "tag_uncommon" or tag_key == "tag_polychrome" or tag_key == "tag_holo" or tag_key == "tag_foil") then
+        val = val - 14
     end
 
     -- Throwback Joker: +0.25x Mult per skip!
@@ -249,6 +367,8 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     local boss_def = boss_key and G.P_BLINDS and G.P_BLINDS[boss_key]
     local boss_name = (boss_def and boss_def.name) or "Boss Blind"
     local boss_threat, boss_note = BlindAdvisor.assess_boss_threat(boss_key, prof)
+    local jokers_now = (G.jokers and G.jokers.cards) or {}
+    local boss_clear_p, _, boss_target = BlindAdvisor.simulate_boss_clear(Engine, boss_key, ante, jokers_now, prof.jinfo)
 
     local has_chicot = prof.jinfo.by_key["j_chicot"] ~= nil
     local has_luchador = prof.jinfo.by_key["j_luchador"] ~= nil
@@ -256,6 +376,21 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         and G.GAME.used_vouchers
         and (G.GAME.used_vouchers["v_retcon"]
             or (G.GAME.used_vouchers["v_directors_cut"] and not G.GAME.round_resets.boss_rerolled))
+
+    -- Upgrade boss_threat from simulated clear probability so Director's Cut / Retcon rerolls
+    -- actually fire against lethal Walls, Flints, Needles, Eyes, Manacles, etc.
+    -- Only reroll when odds are genuinely risky (<55% for DC, <65% for Retcon) so we don't reroll a
+    -- 70%-clear Boss into something worse (like The Wall or The Plant)!
+    local reroll_p_thresh = (G.GAME.used_vouchers and G.GAME.used_vouchers["v_retcon"]) and 0.65 or 0.55
+    if boss_clear_p ~= nil and not has_chicot then
+        local pct = math.floor(boss_clear_p * 100 + 0.5)
+        if boss_clear_p < reroll_p_thresh then
+            boss_threat = "DANGER"
+            boss_note = string.format("~%d%% to clear %s (%s)", pct, boss_name, boss_note)
+        elseif boss_threat == "LOW" then
+            boss_note = string.format("~%d%% to clear | %s", pct, boss_note)
+        end
+    end
 
     -- Blind-Enter Blueprint/Brainstorm Micro: copy Burglar (+6 Hands!), Certificate, Marble, or Riff-Raff!
     local cfg = Engine.get_config and Engine.get_config() or {}
@@ -308,6 +443,8 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
                 headline = "REROLL BOSS ($10): " .. boss_name,
                 subline = boss_note .. "  |  Use Reroll Boss button!",
                 joker_opt = joker_opt,
+                boss_clear_p = boss_clear_p,
+                boss_target = boss_target,
             }
         end
 
@@ -324,6 +461,8 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             headline = "PLAY BOSS: " .. boss_name,
             subline = boss_note .. extra,
             joker_opt = joker_opt,
+            boss_clear_p = boss_clear_p,
+            boss_target = boss_target,
         }
     end
 
@@ -342,22 +481,46 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         if ECON_JOKERS[k] then econ_loss = econ_loss + ECON_JOKERS[k] end
     end
 
+    local no_interest = G.GAME and G.GAME.modifiers and G.GAME.modifiers.no_interest
     local interest_cap = (G.GAME and G.GAME.interest_cap) or 25
-    local round_interest = math.floor(math.max(0, math.min(dollars, interest_cap)) / 5)
+    local round_interest = no_interest and 0 or math.floor(math.max(0, math.min(dollars, interest_cap)) / 5)
     local blind_reward = (blind_type == "Small") and 3 or 4
     -- On Red Stake+, Small Blind gives $0 base reward!
     if blind_type == "Small" and (G.GAME.modifiers and G.GAME.modifiers.no_blind_reward and G.GAME.modifiers.no_blind_reward.Small) then
         blind_reward = 0
+        -- Ante 1 Small Blind on Red Stake+ pays only $2-$3 from hands: elite Tags (Investment/Coupon/Holo/Foil/Poly/Buffoon) are huge!
+        if ante == 1 and (tag_key == "tag_investment" or tag_key == "tag_coupon" or tag_key == "tag_holo"
+            or tag_key == "tag_foil" or tag_key == "tag_polychrome" or tag_key == "tag_buffoon") then
+            tag_val = tag_val + 8
+        end
+    end
+    -- Green Deck pays $2/remaining hand + $1/remaining discard (~+$4 extra cash for playing a blind!)
+    local green_bonus = 0
+    if no_interest then
+        local mph = (G.GAME.modifiers and tonumber(G.GAME.modifiers.money_per_hand)) or 1
+        local mpd = (G.GAME.modifiers and tonumber(G.GAME.modifiers.money_per_discard)) or 0
+        green_bonus = math.max(0, (mph - 1) * 2 + mpd * 2) * 1.4
     end
 
     -- Base cost of giving up 1 shop + 1 round of cash/interest/scaling
     local play_value = 34
         + (blind_reward + round_interest) * 1.4
+        + green_bonus
         + econ_loss * 1.3
         + scaling_count * 7.5
 
-    -- Ante 1 Small Blind is the cheapest blind to skip (you start with $4, 0 interest, 0 scaling Jokers!)
-    if ante == 1 and blind_type == "Small" then
+    -- Black Deck (-1 hand): early shops & tempo are critical; avoid skipping in Antes 1-3 unless
+    -- Investment, Boss, or Ante 1 Small Blind Holo/Foil (instant scoring solves Black Deck Ante 1-2!)
+    local hands_per_rd = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.hands) or 4
+    local black_ok_tag = (tag_key == "tag_investment" or tag_key == "tag_boss"
+        or (ante == 1 and blind_type == "Small" and (tag_key == "tag_holo" or tag_key == "tag_foil")))
+    if hands_per_rd <= 3 and ante <= 3 and not black_ok_tag then
+        play_value = play_value + 12
+    end
+
+    -- Yellow Deck starts at $14 (already earning $2/rd interest!): Ante 1 Small Blind is worth playing
+    -- unless offered Investment Tag or another huge tag
+    if ante == 1 and blind_type == "Small" and dollars < 10 then
         play_value = play_value - 12
     end
     -- Skipping the Big Blind with no Jokers at all means facing the Boss without having seen a shop
@@ -367,6 +530,30 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     -- If Big Blind and you have very few Jokers on Ante >= 2, skipping risks dying to the Boss!
     if blind_type == "Big" and ante >= 2 and #jokers <= 1 then
         play_value = play_value + 14
+    end
+    -- Avoid skipping BOTH Small and Big Blind in the same Ante (zero shops!) unless guaranteed safe or elite Tag
+    local bstates = G.GAME and G.GAME.round_resets and G.GAME.round_resets.blind_states
+    if blind_type == "Big" and bstates and bstates.Small == "Skipped" then
+        if #jokers == 0 then
+            play_value = play_value + 80 -- NEVER enter Boss with 0 Jokers and 0 shops!
+        elseif tag_key ~= "tag_investment" and tag_key ~= "tag_boss" and tag_key ~= "tag_negative"
+            and (not boss_clear_p or boss_clear_p < 0.85) then
+            play_value = play_value + 28
+        end
+    end
+    -- Boss-survival skip gate: don't skip a shop when your current build is already behind the Boss,
+    -- especially on Big Blind (no more shops before facing the Boss!).
+    if boss_clear_p ~= nil and tag_key ~= "tag_boss" then
+        local helps_boss_directly = (tag_key == "tag_juggle" and (boss_key == "bl_manacle" or boss_key == "bl_wall" or boss_key == "bl_final_vessel"))
+        if not helps_boss_directly then
+            if blind_type == "Big" and boss_clear_p < 0.78 then
+                play_value = play_value + (0.78 - boss_clear_p) * 85
+            elseif blind_type == "Small" and boss_clear_p < 0.65 then
+                -- Ante 1 Small Blind still gets Big Blind + shop before Boss, so soften gate for Investment/Cash
+                local weight = (ante == 1 and (tag_key == "tag_investment" or tag_key == "tag_holo" or tag_key == "tag_foil")) and 28 or 55
+                play_value = play_value + (0.65 - boss_clear_p) * weight
+            end
+        end
     end
     -- Don't skip if you have a perishable Joker? Actually skipping PRESERVES perishable rounds!
     local perishable_n = 0
@@ -397,10 +584,13 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             headline = string.format("SKIP %s -> %s%s", blind_type:upper(), tag_name, dbl_str),
             subline = tag_note .. boss_warn,
             joker_opt = joker_opt,
+            boss_clear_p = boss_clear_p,
+            boss_target = boss_target,
         }
     else
         local reason = (scaling_count >= 2) and "Keep scaling Jokers & shop"
             or (round_interest >= 4 and "Collect interest + shop")
+            or (boss_clear_p and boss_clear_p < 0.70 and "Need shop to beat Boss")
             or "Shop & econ beat " .. tag_name
         return {
             is_blind_select = true,
@@ -408,6 +598,8 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
             headline = string.format("PLAY %s BLIND - %s", blind_type:upper(), reason),
             subline = string.format("Tag: %s (%s)%s", tag_name, tag_note, boss_warn),
             joker_opt = joker_opt,
+            boss_clear_p = boss_clear_p,
+            boss_target = boss_target,
         }
     end
 end

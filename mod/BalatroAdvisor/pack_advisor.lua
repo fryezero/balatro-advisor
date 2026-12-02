@@ -25,22 +25,42 @@ function PackAdvisor.get_build_profile(Engine)
     local ante = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante) or 1
     local dollars = (G.GAME and tonumber(G.GAME.dollars)) or 0
 
-    -- Find primary poker hands (by played count + level + Joker synergies)
+    -- Find primary poker hands (forward-looking: weight level + current Joker synergies over stale early plays!)
     local hand_scores = {}
     local hands = (G.GAME and G.GAME.hands) or {}
+    local low_discards = ((G.GAME and G.GAME.round_resets and G.GAME.round_resets.discards) or 3) <= 2 or ((G.GAME and tonumber(G.GAME.stake)) or 1) >= 5
     for name, h in pairs(hands) do
         local vis = (SMODS and SMODS.is_poker_hand_visible) and SMODS.is_poker_hand_visible(name) or h.visible
         if vis then
-            local s = (h.played or 0) * 6 + ((h.level or 1) - 1) * 14
+            -- Cap played count contribution so early-ante Flushes don't lock the profile after a Pair/High Card pivot.
+            -- Also prevent an unplayed rare hand (e.g. a forced Neptune pick -> Straight Flush Lv.2) from hijacking primary_hand!
+            local played_n = tonumber(h.played) or 0
+            local rare_unplayed = (played_n == 0) and (name == "Straight Flush" or name == "Four of a Kind"
+                or name == "Five of a Kind" or name == "Flush House" or name == "Flush Five")
+            local lv_w = rare_unplayed and 4 or 18
+            local s = math.min(played_n, 10) * 5.5 + math.max(0, played_n - 10) * 1.5 + ((h.level or 1) - 1) * lv_w
             -- Joker build hints
-            if jinfo.has_trousers and (name == "Two Pair" or name == "Full House") then s = s + 28 end
-            if (jinfo.has_runner or jinfo.has_shortcut or jinfo.by_key["j_order"]) and (name == "Straight" or name == "Straight Flush") then s = s + 28 end
-            if (jinfo.has_smeared or jinfo.by_key["j_tribe"] or jinfo.by_key["j_bloodstone"] or jinfo.by_key["j_arrowhead"] or jinfo.by_key["j_onyx_agate"] or jinfo.by_key["j_rough_gem"]) and (name == "Flush" or name == "Flush House" or name == "Flush Five") then s = s + 24 end
-            if (jinfo.has_baron or jinfo.has_mime or jinfo.by_key["j_stuntman"] or jinfo.has_green_joker or jinfo.by_key["j_ride_the_bus"]) and (name == "High Card" or name == "Pair") then s = s + 22 end
-            if jinfo.by_key["j_duo"] and name == "Pair" then s = s + 18 end
-            if jinfo.by_key["j_trio"] and name == "Three of a Kind" then s = s + 22 end
-            if jinfo.by_key["j_family"] and name == "Four of a Kind" then s = s + 25 end
-            if jinfo.has_square and (name == "Pair" or name == "Two Pair" or name == "Four of a Kind") then s = s + 12 end
+            if jinfo.has_trousers and (name == "Two Pair" or name == "Full House") then s = s + 34 end
+            if (jinfo.has_runner or jinfo.has_shortcut or jinfo.by_key["j_order"]) and (name == "Straight" or name == "Straight Flush") then s = s + 34 end
+            if (jinfo.has_smeared or jinfo.by_key["j_tribe"] or jinfo.by_key["j_bloodstone"] or jinfo.by_key["j_arrowhead"] or jinfo.by_key["j_onyx_agate"] or jinfo.by_key["j_rough_gem"]) and (name == "Flush" or name == "Flush House" or name == "Flush Five") then s = s + 30 end
+            if (jinfo.has_baron or jinfo.has_mime or jinfo.by_key["j_stuntman"] or jinfo.has_green_joker or jinfo.by_key["j_ride_the_bus"] or jinfo.by_key["j_card_sharp"] or jinfo.by_key["j_blackboard"] or jinfo.by_key["j_burnt"]) and (name == "High Card" or name == "Pair") then
+                -- Only add Pair/HC pivot bonus strongly when a dedicated Pair/HC engine is present (or multiple scalers)
+                local pair_engines = (jinfo.has_baron and 1 or 0) + (jinfo.has_mime and 1 or 0) + (jinfo.by_key["j_stuntman"] and 1 or 0)
+                    + (jinfo.has_green_joker and 1 or 0) + (jinfo.by_key["j_ride_the_bus"] and 1 or 0)
+                    + (jinfo.by_key["j_card_sharp"] and 1 or 0) + (jinfo.by_key["j_blackboard"] and 1 or 0) + (jinfo.by_key["j_burnt"] and 1 or 0)
+                s = s + math.min(54, 18 + (pair_engines - 1) * 16)
+            end
+            if jinfo.by_key["j_duo"] and name == "Pair" then s = s + 22 end
+            if jinfo.by_key["j_trio"] and name == "Three of a Kind" then s = s + 26 end
+            if jinfo.by_key["j_family"] and name == "Four of a Kind" then s = s + 30 end
+            if jinfo.has_square and (name == "Pair" or name == "Two Pair" or name == "Four of a Kind") then s = s + 14 end
+            if jinfo.by_key["j_half"] and (name == "Pair" or name == "Three of a Kind" or name == "High Card") then s = s + 18 end
+            if low_discards and (name == "Pair" or name == "High Card") then s = s + 8 end
+            -- Nebula Deck / Telescope: guarantee alignment with the most-played hand that Telescope spawns!
+            if G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_telescope
+                and G.GAME.current_round and G.GAME.current_round.most_played_poker_hand == name then
+                s = s + 18
+            end
             hand_scores[name] = s
         end
     end
@@ -108,10 +128,17 @@ function PackAdvisor.get_build_profile(Engine)
     local cons_limit = (G.consumeables and G.consumeables.config and G.consumeables.config.card_limit) or 2
     local free_cons_slots = cons_limit - #(G.consumeables and G.consumeables.cards or {})
 
+    local deck_name = (G.GAME and G.GAME.selected_back and G.GAME.selected_back.name) or ""
+    local is_plasma = (deck_name == "Plasma Deck")
+    local is_painted = (deck_name == "Painted Deck") or (((G.hand and G.hand.config and G.hand.config.card_limit) or 8) >= 10)
+
     return {
         jinfo = jinfo,
         ante = ante,
         dollars = dollars,
+        deck_name = deck_name,
+        is_plasma = is_plasma,
+        is_painted = is_painted,
         hand_scores = hand_scores,
         primary_hand = primary_hand,
         suit_counts = suit_counts,
@@ -139,26 +166,27 @@ local function build_score_raw(card, prof)
     local r = card.base and card.base.id or 0
     local suit = card.base and card.base.suit or ""
 
-    -- Seals (highest value in Balatro!)
-    if card.seal == "Red" then s = s + 55
-    elseif card.seal == "Blue" then s = s + 52
-    elseif card.seal == "Purple" then s = s + 34
-    elseif card.seal == "Gold" then s = s + 24 end
+    -- Seals (highest value in Balatro — Blue Seal is the #1 Ante 8 scaling engine!)
+    if card.seal == "Blue" then s = s + 64
+    elseif card.seal == "Red" then s = s + 58
+    elseif card.seal == "Purple" then s = s + 40
+    elseif card.seal == "Gold" then s = s + 26 end
 
     -- Editions
     if card.edition then
         if card.edition.polychrome then s = s + 55
-        elseif card.edition.holo then s = s + 30
-        elseif card.edition.foil then s = s + 18 end
+        elseif card.edition.holo then s = s + ((prof.is_plasma and prof.ante <= 5) and 22 or 30)
+        elseif card.edition.foil then s = s + ((prof.is_plasma and prof.ante <= 5) and 38 or 18) end
     end
 
-    -- Enhancements
+    -- Enhancements (Plasma Deck values Bonus/Stone chips much higher early; Painted Deck boosts held Steel/Gold!)
     if eff == "Glass Card" then s = s + 30
-    elseif eff == "Steel Card" then s = s + 32
-    elseif eff == "Gold Card" then s = s + 18
+    elseif eff == "Steel Card" then s = s + (prof.is_painted and 42 or 32)
+    elseif eff == "Gold Card" then s = s + (prof.is_painted and 24 or 18)
     elseif eff == "Lucky Card" then s = s + 14
-    elseif eff == "Mult Card" or eff == "Bonus Card" or eff == "Wild Card" then s = s + 12
-    elseif eff == "Stone Card" then s = s + 10 end
+    elseif eff == "Bonus Card" then s = s + ((prof.is_plasma and prof.ante <= 5) and 28 or 12)
+    elseif eff == "Mult Card" or eff == "Wild Card" then s = s + 12
+    elseif eff == "Stone Card" then s = s + ((prof.is_plasma and prof.ante <= 5) and 32 or 10) end
 
     -- Build & Joker synergies
     local ji = prof.jinfo
@@ -175,8 +203,8 @@ local function build_score_raw(card, prof)
     if r == prof.dom_rank and (prof.rank_counts[prof.dom_rank] or 0) >= 5 then
         s = s + 12
     end
-    -- Penalize face cards if running Ride the Bus!
-    if ji.ride_the_bus_mult >= 4 and (r == 11 or r == 12 or r == 13) then s = s - 25 end
+    -- Penalize face cards as soon as Ride the Bus is owned (even at +0 Mult!) so Hanged Man/Death remove faces
+    if ji.by_key["j_ride_the_bus"] and (r == 11 or r == 12 or r == 13) then s = s - 28 end
 
     s = s + ((card.base and card.base.nominal) or 0) * 0.6
     return s
@@ -232,6 +260,10 @@ local function pick_hand_targets(hand_cards, prof, count, mode)
             if nr == 13 and (prof.jinfo.has_baron or prof.jinfo.by_key["j_triboulet"]) then prio = prio + 60 end
             if nr == 12 and (prof.jinfo.has_shoot_the_moon or prof.jinfo.by_key["j_triboulet"]) then prio = prio + 40 end
             if nr == 14 then prio = prio + 15 end
+            if prof.jinfo.by_key["j_ride_the_bus"] then
+                if nr == 11 then prio = -120 -- NEVER turn a 10 into a Jack (face card!)
+                elseif r == 13 then prio = prio + 45 end -- Turn King into Ace (removes a face card!)
+            end
             if eff == "Stone Card" then prio = -100 end
         elseif mode == "suit_Spades" or mode == "suit_Hearts" or mode == "suit_Clubs" or mode == "suit_Diamonds" then
             local target_suit = mode:sub(6)
@@ -324,8 +356,9 @@ local function analyze_standard_pack(Engine, pack_cards, prof)
         end
     end
 
-    -- Skip weak/plain deck-bloat cards unless holding Hologram (+0.25x per added card!)
-    local skip_threshold = prof.has_hologram and -50 or (prof.has_red_card and 35 or 18)
+    -- Skip weak/plain deck-bloat cards unless holding Hologram (+0.25x per added card!).
+    -- Without Hologram, only add cards that materially upgrade deck quality (Seals, Editions, Steel/Glass, etc.).
+    local skip_threshold = prof.has_hologram and -50 or (prof.has_red_card and 42 or 34)
     if not best or (not prof.has_hologram and best.score < skip_threshold) then
         local skip_reason = prof.has_red_card and "SKIP -> +3 Mult (Red Card)" or "SKIP STANDARD PACK - Avoid deck bloat"
         return {
@@ -368,11 +401,11 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             note = "+$20 & thins 5 cards"
         elseif key == "c_trance" then
             targets = pick_hand_targets(hand_cards, prof, 1, "seal_best")
-            score = #targets > 0 and 90 or 5
+            score = #targets > 0 and (prof.ante <= 6 and 100 or 86) or 5
             note = "Blue Seal (free Planet/rd!)"
         elseif key == "c_deja_vu" then
             targets = pick_hand_targets(hand_cards, prof, 1, "seal_best")
-            score = #targets > 0 and 94 or 5
+            score = #targets > 0 and 95 or 5
             note = "Red Seal (retriggers card!)"
         elseif key == "c_talisman" then
             targets = pick_hand_targets(hand_cards, prof, 1, "seal_best")
@@ -394,6 +427,8 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             local hlim = (G.hand and G.hand.config and G.hand.config.card_limit) or 8
             if prof.uneditioned_jokers <= 0 then
                 score = 2; note = "All Jokers already have editions"
+            elseif prof.is_painted and hlim >= 9 then
+                score = 95; note = "Negative Joker (+1 slot on Painted Deck!)"
             else
                 score = (prof.free_joker_slots <= 0 and hlim >= 7) and 76 or (hlim >= 8 and 52 or 15)
                 note = "Negative Joker (-1 hand size)"
@@ -422,8 +457,12 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
         elseif key == "c_ouija" then
             score = 6; note = "All -> 1 rank, but -1 hand size for the rest of the run"
         elseif key == "c_familiar" or key == "c_grim" or key == "c_incantation" then
-            score = 38 + (prof.has_hologram and 45 or 0)
-            note = prof.has_hologram and "Hologram fuel (+enhanced cards)" or "Adds enhanced cards"
+            if key == "c_familiar" and (prof.jinfo.by_key["j_ride_the_bus"] or prof.deck_name == "Abandoned Deck") then
+                score = 4; note = "Adds face cards (hurts Bus / Abandoned Deck)"
+            else
+                score = 38 + (prof.has_hologram and 45 or 0)
+                note = prof.has_hologram and "Hologram fuel (+enhanced cards)" or "Adds enhanced cards"
+            end
         -- Tarots
         elseif key == "c_hermit" then
             local gain = math.min(20, math.max(0, prof.dollars))
@@ -439,7 +478,10 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             if #best_src == 1 and #best_vic == 1 and best_src[1] ~= best_vic[1] then
                 targets = { best_vic[1], best_src[1] } -- LEFT = victim, RIGHT = source
                 is_death = true
-                score = 78 + math.min(30, playing_card_build_score(best_src[1], prof) * 0.4)
+                -- Scale Death by actual target card quality: S-tier on Seals/Editions/Glass/Steel (80-103),
+                -- modest (~53) when merely copying a plain card so Hermit/Temperance/Hanged Man/Justice win!
+                local src_s = math.max(0, playing_card_build_score(best_src[1], prof))
+                score = 48 + math.min(55, src_s * 0.75)
                 note = "Copy " .. Engine.format_cards({ best_src[1] }) .. " onto " .. Engine.format_cards({ best_vic[1] })
             else
                 score = 10; note = "Need 2 cards in hand"
@@ -466,7 +508,7 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             note = "+4 Mult on 2 cards"
         elseif key == "c_heirophant" then
             targets = pick_hand_targets(hand_cards, prof, 2, "unenhanced_best")
-            score = #targets > 0 and (prof.ante <= 4 and 50 or 32) + (prof.has_vampire and 20 or 0) or 5
+            score = #targets > 0 and ((prof.is_plasma and prof.ante <= 5) and 68 or (prof.ante <= 4 and 50 or 32)) + (prof.has_vampire and 20 or 0) or 5
             note = "+30 Chips on 2 cards"
         elseif key == "c_magician" then
             targets = pick_hand_targets(hand_cards, prof, 2, "unenhanced_best")
@@ -481,7 +523,15 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             local sname = smap[key]
             targets = pick_hand_targets(hand_cards, prof, 3, "suit_" .. sname)
             local is_dom = (sname == prof.dom_suit)
-            score = #targets > 0 and (is_dom and 60 or 26) or 5
+            local suit_absent = (prof.suit_counts[sname] or 0) == 0
+            local wants_black = prof.jinfo.by_key["j_blackboard"] and (sname == "Spades" or sname == "Clubs")
+            if #targets == 0 then
+                score = 5
+            elseif suit_absent and not wants_black and not prof.jinfo.by_key["j_flower_pot"] and not (sname == "Clubs" and prof.jinfo.by_key["j_seeing_double"]) then
+                score = 8 -- Don't introduce an absent suit into Checkered Deck!
+            else
+                score = (is_dom and 60 or 26) + (wants_black and 18 or 0)
+            end
             note = "Convert 3 cards -> " .. sname
         elseif key == "c_lovers" then
             targets = pick_hand_targets(hand_cards, prof, 1, "unenhanced_best")
@@ -489,7 +539,8 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             note = "Wild suit"
         elseif key == "c_tower" then
             targets = pick_hand_targets(hand_cards, prof, 1, "weakest")
-            score = #targets > 0 and (28 + (prof.jinfo.by_key["j_stone"] and 35 or 0)) or 5
+            local plasma_stone = (prof.is_plasma and prof.ante <= 5) and 32 or 0
+            score = #targets > 0 and (28 + plasma_stone + (prof.jinfo.by_key["j_stone"] and 35 or 0)) or 5
             note = "Stone +50 Chips"
         elseif key == "c_emperor" then
             -- the cards it creates need free consumable slots
@@ -556,12 +607,31 @@ local function analyze_tarot_or_spectral_pack(Engine, pack_cards, prof, is_spect
         sub = best.note .. "  |  [1] highlights targets & card"
     end
 
-    -- The Soul needs an empty Joker slot: name the Joker to sell (cheapest to give up) when there is none
+    -- The Soul needs an empty Joker slot: pick the weakest non-core Joker to sell (never blindly
+    -- sacrifice a $1 Rental xMult or scaled Blueprint/Green Joker just because sell_cost is low!)
     local sell_card = nil
     if card_key(best.card) == "c_soul" and prof.free_joker_slots <= 0 then
+        local CORE_KEEP = {
+            j_blueprint = true, j_brainstorm = true, j_triboulet = true, j_yorick = true, j_caino = true,
+            j_hologram = true, j_constellation = true, j_cavendish = true, j_card_sharp = true,
+            j_blackboard = true, j_obelisk = true, j_vampire = true, j_baron = true, j_photograph = true,
+            j_hanging_chad = true, j_baseball = true, j_duo = true, j_trio = true, j_family = true,
+        }
+        local best_keep_score = 1e9
         for _, j in ipairs((G.jokers and G.jokers.cards) or {}) do
-            if not (j.ability and j.ability.eternal) and (not sell_card or (tonumber(j.sell_cost) or 0) < (tonumber(sell_card.sell_cost) or 0)) then
-                sell_card = j
+            if not (j.ability and j.ability.eternal) and not (j.edition and j.edition.negative) then
+                local jk = card_key(j)
+                local ab = j.ability or {}
+                local ks = (tonumber(j.sell_cost) or 0)
+                if j.debuff or (ab.perishable and (ab.perish_tally or 0) <= 0) then ks = -100 end
+                if CORE_KEEP[jk] then ks = ks + 120 end
+                if (tonumber(ab.x_mult) or 1) > 1.2 then ks = ks + (tonumber(ab.x_mult) - 1) * 60 end
+                if (tonumber(ab.mult) or 0) >= 12 then ks = ks + math.min(80, tonumber(ab.mult) * 2) end
+                if j.edition and j.edition.polychrome then ks = ks + 50 end
+                if ks < best_keep_score then
+                    best_keep_score = ks
+                    sell_card = j
+                end
             end
         end
         if sell_card then sub = "Sell " .. card_name(sell_card) .. " first to make room for the Legendary" end
@@ -590,7 +660,18 @@ end
 -- Cards that need no hand targets
 local HELD_FREE_USE = {
     c_hermit = true, c_temperance = true, c_emperor = true, c_high_priestess = true, c_judgement = true,
-    c_wheel_of_fortune = true, c_fool = true, c_black_hole = true, c_soul = true,
+    c_wheel_of_fortune = true, c_fool = true, c_black_hole = true, c_soul = true, c_hex = true, c_ankh = true,
+    c_ectoplasm = true, c_wraith = true,
+}
+local GOOD_FOOL_TARGETS = {
+    c_hermit = true, c_temperance = true, c_death = true, c_hanged_man = true, c_chariot = true,
+    c_justice = true, c_emperor = true, c_high_priestess = true, c_judgement = true, c_empress = true,
+    c_heirophant = true, c_magician = true, c_devil = true, c_strength = true,
+}
+local LOVERS_SYNERGY_JOKERS = {
+    "j_ancient", "j_flower_pot", "j_seeing_double", "j_vampire", "j_drivers_license", "j_fortune_teller",
+    "j_bloodstone", "j_arrowhead", "j_onyx_agate", "j_rough_gem",
+    "j_lusty_joker", "j_wrathful_joker", "j_gluttenous_joker", "j_greedy_joker",
 }
 -- Cards that only add to their target, so any hand card may be chosen
 local HELD_ADDITIVE = {
@@ -653,6 +734,15 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
     end
 
     local has_observatory = G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory
+    -- Boss-prep holding: when a hard score-wall Boss is upcoming this Ante and we are currently on
+    -- Small/Big Blind (or in shop), hold clutch burst consumables (Justice / Chariot / Fool->Justice)
+    -- for the Boss fight rather than burning them on an easy Small Blind!
+    local upcoming_boss = G.GAME and G.GAME.round_resets and G.GAME.round_resets.blind_choices and G.GAME.round_resets.blind_choices.Boss
+    local cur_bname = (G.GAME and G.GAME.blind and G.GAME.blind.name) or ""
+    local on_boss = G.GAME and G.GAME.blind and G.GAME.blind.boss
+    local scary_boss = (upcoming_boss == "bl_wall" or upcoming_boss == "bl_final_vessel"
+        or upcoming_boss == "bl_needle" or upcoming_boss == "bl_flint" or upcoming_boss == "bl_plant")
+    local save_burst_for_boss = scary_boss and (not on_boss) and (cur_bname == "Small Blind" or cur_bname == "Big Blind" or cur_bname == "")
     local best = nil
 
     for _, c in ipairs(held) do
@@ -667,7 +757,11 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
             local saved_free = prof.free_cons_slots
             prof.free_cons_slots = saved_free + own_slot
 
-            if set == "Planet" then
+            if save_burst_for_boss and (key == "c_justice" or (key == "c_chariot" and saved_free >= 1)
+                or (key == "c_fool" and saved_free >= 1 and G.GAME and (G.GAME.last_tarot_planet == "c_justice" or G.GAME.last_tarot_planet == "c_chariot"))) then
+                -- Hold burst Tarot for the upcoming scary Boss Blind!
+                ok = false
+            elseif set == "Planet" then
                 local ht = c.ability.consumeable and c.ability.consumeable.hand_type
                 if ht and not has_observatory then
                     ok = true
@@ -677,20 +771,47 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
             elseif HELD_FREE_USE[key] then
                 score, note = score_tarot_or_spectral(Engine, c, prof, visible, set == "Spectral", is_endless)
                 if key == "c_hermit" then
-                    ok = prof.dollars >= 20
-                    note = "+$20, the most it can give; earns interest sooner"
+                    ok = prof.dollars >= 20 or (saved_free <= 0 and prof.dollars >= 16)
+                    note = "+$" .. tostring(math.min(20, prof.dollars)) .. ", earns interest sooner"
                 elseif key == "c_temperance" then
                     ok = prof.total_joker_sell >= 10
                 elseif key == "c_emperor" or key == "c_high_priestess" then
-                    ok = prof.free_cons_slots >= 2
+                    local clim = (G.consumeables and G.consumeables.config and G.consumeables.config.card_limit) or 2
+                    ok = prof.free_cons_slots >= 2 or (clim <= 1 and prof.free_cons_slots >= 1)
                 elseif key == "c_judgement" or key == "c_soul" then
-                    ok = prof.free_joker_slots > 0
+                    ok = prof.free_joker_slots > 0 and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable())
                 elseif key == "c_wheel_of_fortune" then
                     ok = prof.uneditioned_jokers > 0
                     note = "1-in-4 Joker edition; nothing to wait for"
+                elseif key == "c_hex" then
+                    -- Ghost Deck starting Hex (or shop Hex): fire immediately once we have 1 safe uneditioned Joker!
+                    local jcards = (G.jokers and G.jokers.cards) or {}
+                    ok = prof.non_eternal_jokers <= 1 and #jcards >= 1 and prof.uneditioned_jokers >= 1
+                        and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable())
+                    if ok then score = 95; note = "Free Polychrome 1.5x safely (0 Jokers destroyed)!" end
+                elseif key == "c_ankh" then
+                    local jcards = (G.jokers and G.jokers.cards) or {}
+                    ok = prof.non_eternal_jokers <= 1 and #jcards >= 1 and prof.free_joker_slots >= 1
+                        and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable())
+                    if ok then score = 92; note = "Duplicate solo Joker safely!" end
+                elseif key == "c_ectoplasm" then
+                    local hlim = (G.hand and G.hand.config and G.hand.config.card_limit) or 8
+                    ok = prof.uneditioned_jokers >= 1 and hlim >= 7
+                        and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable())
+                    if ok then score = (prof.is_painted and 95 or 84); note = "Negative Joker (+1 slot, -1 hand size)" end
+                elseif key == "c_wraith" then
+                    ok = prof.free_joker_slots >= 1 and prof.dollars <= 6
+                        and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable())
+                    if ok then score = 74; note = "Rare Joker (sets cash to $0)" end
                 elseif key == "c_fool" then
                     local last = G.GAME and G.GAME.last_tarot_planet
-                    ok = last ~= nil and last ~= "" and last ~= "c_fool" and prof.free_cons_slots >= 1
+                    if last and last ~= "" and last ~= "c_fool" and prof.free_cons_slots >= 1 then
+                        local last_center = G.P_CENTERS and G.P_CENTERS[last]
+                        local is_good_planet = last_center and last_center.set == "Planet"
+                            and (prof.has_constellation or (last_center.config and last_center.config.hand_type == prof.primary_hand))
+                        -- Magic Deck starts with 2 Fools: don't waste them on junk Tarots unless slots are full!
+                        ok = GOOD_FOOL_TARGETS[last] == true or is_good_planet or saved_free <= 0
+                    end
                 else
                     ok = true
                 end
@@ -720,21 +841,29 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
                     ok = #targets > 0
                 end
             elseif key == "c_lovers" then
-                -- Wild only helps a suit build, and only on a card that is not already in suit
-                if flush_build then
+                -- Wild helps Flush builds AND suit/enhancement Jokers (Ancient, Flower Pot, Seeing Double,
+                -- Vampire, Driver's License, Fortune Teller, Bloodstone, Arrowhead, Onyx Agate, Rough Gem...)
+                local lovers_joker = false
+                for _, lk in ipairs(LOVERS_SYNERGY_JOKERS) do
+                    if ji.by_key[lk] then lovers_joker = true; break end
+                end
+                if flush_build or lovers_joker then
+                    local any_suit_ok = (ji.by_key["j_vampire"] or ji.by_key["j_drivers_license"] or ji.by_key["j_fortune_teller"] or ji.by_key["j_ancient"] or ji.by_key["j_flower_pot"]) ~= nil
                     local pick, pick_s = nil, nil
                     for _, tc in ipairs(alterable) do
                         local s = build_score_raw(tc, prof)
-                        if is_unenhanced(tc) and tc.base and tc.base.suit ~= prof.dom_suit and (not pick or s > pick_s) then
+                        local suit_ok = any_suit_ok or (tc.base and tc.base.suit ~= prof.dom_suit)
+                        if is_unenhanced(tc) and suit_ok and (not pick or s > pick_s) then
                             pick, pick_s = tc, s
                         end
                     end
                     if pick then
-                        ok, score, note, targets = true, 45, "Wild: fits a flush of any suit", { pick }
+                        ok, score, targets = true, 45, { pick }
+                        note = flush_build and "Wild: fits a flush of any suit" or "Wild: triggers suit/enhancement Joker"
                     end
                 end
             elseif key == "c_tower" then
-                if ji.by_key["j_stone"] then
+                if ji.by_key["j_stone"] or (prof.is_plasma and prof.ante <= 5) then
                     score, note, targets = score_tarot_or_spectral(Engine, c, prof, alterable, false, is_endless)
                     local kept = {}
                     for _, tc in ipairs(targets) do
@@ -777,6 +906,23 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
                     ok = true
                     score = 68 + (ji.by_key["j_erosion"] and 25 or 0)
                     note = "Destroy " .. #targets .. " weak card" .. (#targets > 1 and "s" or "") .. " to thin the deck"
+                end
+            elseif key == "c_immolate" then
+                local h_left = (G.GAME and G.GAME.current_round and tonumber(G.GAME.current_round.hands_left)) or 0
+                if #(hand_cards or {}) >= 6 and h_left >= 2 and prof.deck_size > 25
+                    and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable()) then
+                    ok = true
+                    score = 94 + (ji.by_key["j_erosion"] and 25 or 0)
+                    note = "+$20 & thins 5 cards!"
+                end
+            elseif key == "c_familiar" or key == "c_grim" or key == "c_incantation" then
+                local h_left = (G.GAME and G.GAME.current_round and tonumber(G.GAME.current_round.hands_left)) or 0
+                local safe_fam = (key ~= "c_familiar") or (not ji.by_key["j_ride_the_bus"] and prof.deck_name ~= "Abandoned Deck")
+                if prof.has_hologram and safe_fam and #(hand_cards or {}) >= 5 and h_left >= 2
+                    and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable()) then
+                    ok = true
+                    score = 72
+                    note = "Hologram +0.25x fuel (+enhanced cards)"
                 end
             end
 

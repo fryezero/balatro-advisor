@@ -13,7 +13,7 @@ main() {
     ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     RUNS=10; PARALLEL=""; NICE=10; LABEL="run"; DECK="Red Deck"; STAKE=1; PREFIX="ADV"; START=1
     ADVISOR="$ROOT/mod/BalatroAdvisor"; HMOD="$ROOT/harness/mod/BalatroAdvisorHarness"; OUT_DIR="$ROOT/harness/results"; TRACE=false; DRAW=0; TIMEOUT=7200
-    SPEED=64; STEPS=2; PUMPS=5; MINIMIZE=true; OVERRIDES=""; JIT=false; HUD=false
+    SPEED=64; STEPS=2; PUMPS=5; MINIMIZE=true; OVERRIDES=""; JIT=false; HUD=false; KEYS=false
     SANDBOX_ROOT="${HARNESS_SANDBOX:-${TMPDIR:-/tmp}/balatro-advisor-harness}"
     REAL_SAVE="$HOME/Library/Application Support/Balatro"
     GAME_DIR="${BALATRO_DIR:-$HOME/Library/Application Support/Steam/steamapps/common/Balatro}"
@@ -40,6 +40,7 @@ main() {
             --show) MINIMIZE=false; shift ;;
             --jit) JIT=true; shift ;;
         --hud) HUD=true; shift ;;      # also run the advisor's own panel (tests the display code)
+        --keys) KEYS=true; HUD=true; shift ;;  # play through the [1] / [Space] hotkeys instead of pressing buttons directly
             --set) OVERRIDES+="$2, "; shift 2 ;;   # advisor config override, e.g. --set allow_skip=false
             -h|--help) sed -n 2,10p "$0"; exit 0 ;;
             *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -97,7 +98,7 @@ main() {
         label = "$LABEL", seeds = { $seeds }, deck = "$DECK", stake = $STAKE,
         queue_dir = "$RUN_DIR/queue",
         out = "$SB/results.jsonl", trace = $TRACE, draw_every = $DRAW, speed = $SPEED, steps = $STEPS, pumps = $PUMPS,
-        minimize = $MINIMIZE, overrides = { $OVERRIDES }, jit = $JIT, hud = $HUD,
+        minimize = $MINIMIZE, overrides = { $OVERRIDES }, jit = $JIT, hud = $HUD, keys = $KEYS,
     }
 CFG
         (

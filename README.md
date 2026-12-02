@@ -17,18 +17,29 @@ An in-game Steamodded advisor for **Balatro**. It recommends what to play and di
 - **Safe-to-Farm Pre-Win Engine:** when your hand already beats the blind, checks risk-free farms first (**Burnt Joker**, **Mail-In Rebate**, **Trading Card**, **Purple Seals**, **Faceless**, **DNA**, **Sixth Sense**, **Vagabond**, **Gold Seals**).
 - **Blueprint & Brainstorm phase swaps,** Joker ordering (it keeps Ceremonial Dagger away from Jokers you want to keep), played-card ordering, all 5 Booster Pack types, all Skip Tags and all Boss Blinds.
 - **Ante 8 Win vs Endless Mode & calculator toggle:** **`[M]`** switches strategy mode, **`[P]`** toggles the live score preview (`DVPreview`), and everything is configurable in **Mods → Balatro Advisor → Config**.
-- **No stutter, never spends for you.** Analysis runs in slices of `2.5 ms` per frame, and every button only highlights or orders cards: you always click Balatro's own buttons.
+- **Deck-aware across all 15 vanilla decks & all 8 stakes.** Inspects actual deck composition (suits, faces, ranks, enhancements, seals, slot/hand limits, interest rules, ante scaling) and stake modifiers (Eternal, Perishable, Rental, 2-discard scaling) so Ghost, Plasma, Abandoned, Checkered, Painted, Black, Green, Nebula, Magic, Zodiac, Anaglyph, Erratic, and higher-stake runs all get tailored shop, pack, consumable, and skip advice.
+- **Actionable Boss & scaling protection:** recommends selling `Luchador` against lethal Bosses or weakest Joker on `Verdant Leaf` right from the hand HUD, enforces `Cerulean Bell` forced selection on consumables, protects `Ride the Bus` and `Obelisk` across multi-hand plays, and supports `[1]` preselect + `[Space]` confirm across every screen.
+- **No stutter, optional 1-key confirmation.** Analysis runs in slices of `2.5 ms` per frame; `[1]` preselects the recommendation and `[Space]` confirms it (can be toggled off in **Mods → Balatro Advisor → Config**).
 
 ### How good is it?
 
-Measured with the autopilot harness in [`harness/`](harness/README.md), which plays full seeded runs doing exactly what the advisor says (Red Deck, White Stake, 400 runs per version, same seeds):
+Measured with the autopilot harness in [`harness/`](harness/README.md), which plays full seeded runs doing exactly what the advisor says:
+
+- **Red Deck, White Stake (400 held-out runs, v3.0 → v3.1):**
 
 | Version | Runs won | Blinds passed (of 24) | Hands mis-scored by FastSim |
 |---|---|---|---|
 | v3.0.0 | 44.5% (178 of 400) | 18.2 | 10.2% |
-| **v3.1.0** | **70.5% (282 of 400)** | **21.2** | **under 0.1%** |
+| v3.1.0 | 70.5% (282 of 400) | 21.2 | under 0.1% |
 
-Those 400 seeds were not used while developing v3.1. On the 200 seeds that were, the result is the same (71% vs 42%). With 400 runs the win rate is known to about ±5 points.
+- **All 15 Vanilla Decks (White Stake, exact paired seeds `ADV2001..2010`, 150 runs) & 20-run/deck validation (`ADV2001..2020`, 300 runs, 0 errors):**
+
+| Version | All 15 Decks Paired (`150` runs) | All 15 Decks 20/deck (`300` runs) | Ghost Deck (paired) | Red / Blue / Yellow / Abandoned (paired) |
+|---|---|---|---|---|
+| v3.1.0 | 74.0% (111/150, 21.4b) | — | 40% (16.5b) | 70% / 80% / 80% / 100% |
+| **v3.2.0** | **82.7% (124/150, 22.2b)** | **73.7% (221/300, 0 errors)** | **90% (23.3b)** | **100% / 100% / 100% / 100%** |
+
+- **Higher-Stake Ladder (`Red Deck`, paired `ADV3001..3010`, plus 30-run Gold Stake):** every hard stake from Green (S3) through Gold (S8) improved in both win rate and blinds passed (Green 30% → **40%**, Black 10% → **20%**, Blue 20% → **30%**, Purple 10% → **20%**, Orange 10% → **20%**, Gold30 3.3% → **6.7%**, Checkered Gold **20%**), with **0 errors** and **0.0%** FastSim range mismatches.
 
 Following the advisor is not a guaranteed win, and these numbers are for an autopilot that plays every recommendation blindly.
 
@@ -38,16 +49,16 @@ Following the advisor is not a guaranteed win, and these numbers are for an auto
 
 | Context | Key / Button | Action |
 |---|---|---|
-| **Hand Selection** | `[1]` | Highlight **Best Play / Win Now** (+ auto-order played cards if helpful) |
-| **Hand Selection** | `[2]` | Highlight **Best Discard**, **Safe Farm**, or **Dig Play** |
-| **Hand / Shop / Blind Select** | `[3]` | **Sort Jokers** or **Blueprint/Brainstorm Phase Micro Swap** |
-| **Hand Selection** | `[4]` | **Prep Consumable** (highlight targets + align Death + focus Tarot/Planet) |
-| **Shop / Buffoon Pack** | `[1]` | **Focus Buy / Pick** (Jokers, Packs, Vouchers, or Consumables) |
-| **Shop / Buffoon Pack** | `[2]` | **Focus Sell** (recommended Joker to sell/swap) |
-| **Arcana / Celestial / Spectral / Standard Pack** | `[1]` | **Prep Targets & Focus Card** (aligns Death LEFT/RIGHT) |
+| **Any decision** | `[1]` | **Preselect what the advisor recommends**: highlight the hand to play or discard, prep a Tarot/Planet/Spectral with its targets, focus the card to buy, sell or pick, or line up Reroll / Next Round / Skip / Play Blind. Also applies the recommended Joker order. |
+| **Any decision** | `[Space]` | **Confirm** the preselected step: presses the game's own Play, Discard, Use, Buy, Sell, Select, Reroll, Next Round or Skip button. Does nothing unless a step is preselected and the game has not changed since. |
+| **Hand / Shop / Buffoon Pack** | `[2]` | Preselect the **alternative**: the discard when a play is recommended (or the play when a discard is), the sell when a buy is recommended (or the buy) |
+| **Hand / Shop / Blind Select** | `[3]` | **Sort Jokers** or **Blueprint/Brainstorm Phase Micro Swap** (applies immediately) |
+| **Hand Selection** | `[4]` | Preselect the suggested **consumable** when using it is optional |
 | **Any Mode** | `[H]` | Collapse / expand the advisor panel |
 | **Any Mode** | `[P]` | Toggle live score preview calculator (`DVPreview`) ON/OFF |
 | **Any Mode** | `[M]` | Toggle **Ante 8 Win** ↔ **Endless High-Score** strategy mode |
+
+The panel button for a preselected step changes to `[Space] ...` so you can see what Space will do. `[Space]` can be turned off in **Mods → Balatro Advisor → Config**.
 
 ---
 
@@ -101,6 +112,7 @@ mod/BalatroAdvisor/
 ├── BalatroAdvisor.json      # Steamodded mod manifest
 ├── config.lua               # Persistent user config (Ante8/Endless, Safe-Farm, BP Micro)
 ├── main.lua                 # HUD, hotkeys, Config UI, background analysis runner
+├── quick_actions.lua        # [1] preselect / [Space] confirm: maps each recommendation to a game button
 ├── fast_sim.lua             # The scoring engine: every vanilla Joker, card effect and Boss Blind
 ├── advisor_engine.lua       # Play/discard decisions, round solver, Joker ordering, The Mouth planning
 ├── blind_advisor.lua        # Blind Select: Skip Tag vs Play, Boss threat, Joker order before a blind
@@ -140,7 +152,7 @@ game actually produced. The harness never touches your real save, profile or Ste
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v3.1 loaded (FastSim scoring + round solver + boss-clear shop model)!
+  Balatro Advisor v3.2 loaded (all 15 decks + higher stakes + FastSim + quick actions)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

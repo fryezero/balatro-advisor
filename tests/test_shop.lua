@@ -33,7 +33,7 @@ local function setup(o)
             deck[#deck + 1] = { base = { id = id, suit = s, nominal = NOM[id] or id, value = tostring(id) }, ability = { effect = "Base" }, facing = "back", T = { x = #deck } }
         end
     end
-    for _, j in ipairs(o.offers) do j.ability.set = "Joker" end
+    for _, j in ipairs(o.offers) do if not j.ability.set then j.ability.set = "Joker" end end
     G = {
         deck = { cards = deck }, playing_cards = deck,
         hand = { cards = {}, config = { card_limit = 8, highlighted_limit = 5 } },
@@ -109,5 +109,84 @@ end
 local with_order = blueprint_score(nil)
 local without_order = blueprint_score(false)
 check("Blueprint is valued for what it will copy", with_order > without_order + 10, string.format("score part %d in best order vs %d appended on the right", with_order, without_order))
+
+-- 7. Perishable Joker with 1 round left is projected as expired in future antes (scored much lower than permanent)
+local perm_cav = J("j_cavendish", { extra = { odds = 1000, Xmult = 3 } }, 4)
+local perish_cav = J("j_cavendish", { extra = { odds = 1000, Xmult = 3 }, perishable = true, perish_tally = 1 }, 4)
+setup({ offers = { perm_cav, perish_cav }, jokers = { J("j_joker", { mult = 4 }, 2) }, dollars = 40, ante = 4 })
+r = Shop.analyze(Engine, "SHOP", nil)
+check("prefers permanent Cavendish over 1-round Perishable", r and r.buy_card == perm_cav, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 8. Plasma Deck values pure +Chips strongly over flat +Mult in Ante 2
+local chips_j = J("j_stuntman", { extra = { chip_mod = 250, h_size = 2 } }, 6)
+local mult_j = J("j_abstract", { mult = 6, extra = 3 }, 4)
+setup({ offers = { chips_j, mult_j }, jokers = { J("j_joker", { mult = 4 }, 2) }, dollars = 30, ante = 2 })
+G.GAME.selected_back = { name = "Plasma Deck" }
+r = Shop.analyze(Engine, "SHOP", nil)
+check("Plasma Deck Ante 2 chooses Stuntman (+Chips) over Abstract", r and r.buy_card == chips_j, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 9. Ante 6 facing lethal Wall with $22 unspent: rolls instead of hoarding cash and dying rich
+setup({ offers = { J("j_credit_card", { extra = 20 }, 1) }, jokers = { J("j_joker", { mult = 4 }, 2) }, dollars = 22, ante = 6, boss = "bl_wall" })
+r = Shop.analyze(Engine, "SHOP", nil)
+check("Ante 6 facing lethal Wall with $22 rerolls instead of hoarding", r and r.action == "REROLL", r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 10. Shop Hermit at $20 is sequenced before buying a mediocre Joker (cash-first sequencing)
+local Pack = assert(loadfile(mod .. "/pack_advisor.lua"))()
+local hermit = { config = { center = { key = "c_hermit", name = "The Hermit" } }, ability = { set = "Tarot", name = "The Hermit" }, cost = 3, facing = "front" }
+local ok_j = J("j_jolly", { t_mult = 8, type = "Pair" }, 4)
+setup({ offers = { ok_j, hermit }, jokers = { J("j_cavendish", { extra = { odds = 1000, Xmult = 3 } }, 4) }, dollars = 23, ante = 3 })
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("sequences profitable Shop Hermit before other buys", r and r.action == "BUY" and r.buy_card == hermit, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 11. Joker Stencil with 0 free slots is 1x (dead) and rejected
+local sten = J("j_stencil", {}, 8, 2)
+setup({ offers = { sten }, jokers = { J("j_joker", { mult = 4 }), J("j_jolly", { t_mult = 8, type = "Pair" }),
+    J("j_sly", { t_chips = 50, type = "Pair" }), J("j_abstract", { extra = 3 }), J("j_banner", { extra = 30 }) }, dollars = 30, ante = 4 })
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("rejects Joker Stencil when 0 empty slots remain", r and r.buy_card ~= sten, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 12. Blank voucher is rejected when broke ($15)
+local blank_v = { config = { center = { key = "v_blank", name = "Blank" } }, ability = { set = "Voucher", name = "Blank" }, cost = 10, facing = "front" }
+setup({ offers = {}, jokers = { J("j_joker", { mult = 4 }) }, dollars = 15, ante = 3 })
+G.shop_vouchers.cards = { blank_v }
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("rejects Blank Voucher when broke ($15)", r and r.buy_card ~= blank_v, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 13. Ante 8 fresh 1.0x Hologram loses to instant 3x Cavendish
+local holo8 = J("j_hologram", { x_mult = 1, extra = 0.25 }, 7, 2)
+local cav8 = J("j_cavendish", { extra = { odds = 1000, Xmult = 3 } }, 4)
+setup({ offers = { holo8, cav8 }, jokers = { J("j_joker", { mult = 4 }) }, dollars = 30, ante = 8 })
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("Ante 8 prefers instant 3x Cavendish over fresh 1.0x Hologram", r and r.buy_card == cav8, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 14. Broke Ante 1 refuses +0 Mult Flash Card in favor of immediate scoring Jolly Joker
+local flash1 = J("j_flash", { mult = 0, extra = 2 }, 5, 2)
+local jolly1 = J("j_jolly", { t_mult = 8, type = "Pair" }, 3)
+setup({ offers = { flash1, jolly1 }, jokers = {}, dollars = 8, ante = 1 })
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("broke Ante 1 prefers immediate Jolly over +0 Mult Flash Card", r and r.buy_card == jolly1, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 15. Legendary Yorick is NOT sold for common Blue Joker (proper +1.1x/ante scaling projection)
+local yor = J("j_yorick", { x_mult = 1, extra = { xmult = 1, discards = 23 } }, 20, 4)
+local bluej = J("j_blue_joker", { extra = 2 }, 5)
+setup({ offers = { bluej }, jokers = { yor, J("j_photograph", { extra = 2 }), J("j_hanging_chad", { extra = 2 }), J("j_chicot", {}) }, dollars = 30, ante = 5 })
+G.jokers.config.card_limit = 4
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("does not sell Legendary Yorick for Blue Joker", r and r.sell_card ~= yor, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 16. Standard Pack without Hologram is NOT bought even when owning Hallucination
+local std_p = { config = { center = { key = "p_standard_normal_1", name = "Standard Pack" } }, ability = { set = "Booster", name = "Standard Pack" }, cost = 4, facing = "front" }
+setup({ offers = {}, jokers = { J("j_hallucination", { extra = 2 }), J("j_joker", { mult = 4 }) }, dollars = 12, ante = 3 })
+G.shop_booster.cards = { std_p }
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("does not buy Standard Pack without Hologram (even w/ Hallucination)", r and r.buy_card ~= std_p, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- 17. Ride the Bus (+16 Mult) rejects anti-synergy Photograph when offered non-face xMult Duo
+local bus_owned = J("j_ride_the_bus", { mult = 16, extra = 1 }, 6)
+local photo_off = J("j_photograph", { extra = 2 }, 5)
+local duo_off = J("j_duo", { x_mult = 2, type = "Pair" }, 8, 3)
+setup({ offers = { photo_off, duo_off }, jokers = { bus_owned }, dollars = 30, ante = 4 })
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("Ride the Bus (+16) picks Duo over anti-synergy Photograph", r and r.buy_card == duo_off, r and (r.action .. " | " .. tostring(r.headline)))
 
 os.exit(fails == 0 and 0 or 1)

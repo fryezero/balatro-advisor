@@ -277,6 +277,20 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, bl
 
     local is_plasma = G and G.GAME and G.GAME.selected_back and G.GAME.selected_back.name == "Plasma Deck"
 
+    local is_future_sim = (neutral_blind == true) or (blind_override ~= nil)
+    local eff_hands_left = cr.hands_left or 1
+    local eff_discards_left = discards_left_override ~= nil and discards_left_override or (cr.discards_left or 0)
+    if is_future_sim then
+        eff_hands_left = (blind_name == "The Needle") and 1 or ((G and G.GAME and G.GAME.round_resets and G.GAME.round_resets.hands) or 4)
+        if discards_left_override == nil then
+            local base_d = (G and G.GAME and G.GAME.round_resets and G.GAME.round_resets.discards) or 3
+            -- Never inflate 0-discard runs, but cap stale full discards (e.g. 3/3 after an easy Big Blind)
+            -- so Banner doesn't assume zero discards will be used against The Wall / The Water!
+            eff_discards_left = (blind_name == "The Water") and 0 or math.min(eff_discards_left, math.max(0, base_d - 1))
+        end
+    end
+    local card_sharp_blocked = (blind_name == "The Needle" or blind_name == "The Eye")
+
     return {
         jokers = compiled_jokers,
         prob_mult = prob_mult,
@@ -292,10 +306,11 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, bl
         obs_planets = obs_planets,
         blind = blind,
         blind_name = blind_name,
+        card_sharp_blocked = card_sharp_blocked,
         is_plasma = is_plasma,
         dollars = (G and G.GAME and tonumber(G.GAME.dollars)) or 0,
-        hands_left = cr.hands_left or 1,
-        discards_left = discards_left_override ~= nil and discards_left_override or (cr.discards_left or 0),
+        hands_left = eff_hands_left,
+        discards_left = eff_discards_left,
         discards_used = cr.discards_used or 0,
         hands_played_round = cr.hands_played or 0,
         deck_remaining = deck_remaining,
@@ -970,7 +985,7 @@ function FastSim.eval(played, held, env, unknown_held)
                 elseif k == "j_seeing_double" then if has_club and has_non_club then mul_m = 2 end
                 elseif k == "j_acrobat" then if env.hands_left <= 1 then mul_m = 3 end
                 elseif k == "j_card_sharp" then
-                    if G and G.GAME and G.GAME.hands and G.GAME.hands[hand_name] and (G.GAME.hands[hand_name].played_this_round or 0) >= 1 then
+                    if not env.card_sharp_blocked and G and G.GAME and G.GAME.hands and G.GAME.hands[hand_name] and (G.GAME.hands[hand_name].played_this_round or 0) >= 1 then
                         mul_m = 3
                     end
                 elseif k == "j_drivers_license" then if env.enhanced_tally >= 16 then mul_m = 3 end

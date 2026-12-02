@@ -460,6 +460,20 @@ local function act_hand()
         H.visit.hand_key = key
         H.visit.sorted = false
         H.visit.cons_tried = {}
+        H.visit.boss_sell_tried = {}
+    end
+
+    -- 0. Boss-saving Joker sell (Luchador to disable lethal Boss, or weakest Joker on Verdant Leaf!)
+    local bs = res.boss_sell
+    if bs and in_area(bs, G.jokers) and not (H.visit.boss_sell_tried and H.visit.boss_sell_tried[bs]) then
+        H.visit.boss_sell_tried = H.visit.boss_sell_tried or {}
+        H.visit.boss_sell_tried[bs] = true
+        local ok, can = pcall(function() return bs:can_sell_card() end)
+        if ok and can then
+            wait_until_gone(bs, G.jokers)
+            G.FUNCS.sell_card(fake_button(bs))
+            return true
+        end
     end
 
     -- 1. Joker order (once per decision point)
@@ -759,6 +773,62 @@ local function act()
     return false
 end
 
+-- Key mode: play the way a person using the hotkeys would. [1] preselects the advisor's step from
+-- its on-screen panel, [Space] confirms it. Where the hotkeys offer no step the normal autopilot
+-- takes over for that decision, and the run record counts how often that happened.
+local function press_key(key)
+    G.CONTROLLER:key_press_update(key, 0)
+end
+
+local function act_keys()
+    if G.STATE == G.STATES.ROUND_EVAL then return act() end
+    local mode = BALATRO_ADVISOR.get_active_mode()
+    if not mode then return false end
+    local QA = BALATRO_ADVISOR.quick
+    local K = H.keys_state
+    if not K then K = { waits = 0 }; H.keys_state = K end
+    local r = H.run
+    if r and not r.keys then r.keys = { confirmed = 0, fallback = 0, kinds = {}, fallbacks = {} } end
+
+    if QA.armed then
+        local step = QA.armed
+        press_key("space")
+        if not QA.armed then
+            K.waits, K.no_step = 0, 0
+            if r then
+                r.keys.confirmed = r.keys.confirmed + 1
+                r.keys.kinds[step.kind] = (r.keys.kinds[step.kind] or 0) + 1
+                if step.kind == "play" then r.hands = r.hands + 1 end
+                if step.kind == "discard" then r.discards = r.discards + 1 end
+            end
+            if step.card then wait_until_gone(step.card, step.area or step.card.area) end
+            return true
+        end
+    elseif not QA.want then
+        press_key("1")
+        if QA.armed then
+            K.no_step = 0
+        elseif not QA.want then
+            -- the advice is on screen and the hotkeys have nothing to offer for it
+            K.no_step = (K.no_step or 0) + 1
+        end
+    end
+
+    K.waits = K.waits + 1
+    if (K.no_step or 0) >= 3 or K.waits > 3000 then
+        local res = BALATRO_ADVISOR.result
+        if r then
+            r.keys.fallback = r.keys.fallback + 1
+            if #r.keys.fallbacks < 30 then
+                r.keys.fallbacks[#r.keys.fallbacks + 1] = mode .. ":" .. tostring(res and res.action) .. ((K.waits > 3000) and ":timeout" or "")
+            end
+        end
+        K.waits, K.no_step = 0, 0
+        return act()
+    end
+    return false
+end
+
 ---------------------------------------------------------------------------------------------------
 -- Driver
 ---------------------------------------------------------------------------------------------------
@@ -766,7 +836,7 @@ local function setup_once()
     H.setup = true
     -- With hud = true the advisor's own on-screen panel and background analysis keep running too, which
     -- exercises the code a player actually sees (the autopilot still decides from its own analysis)
-    BALATRO_ADVISOR.headless = not CFG.hud
+    BALATRO_ADVISOR.headless = not (CFG.hud or CFG.keys)
     -- Experiment switches: copied onto the advisor's config table (same table the engine reads)
     for k, v in pairs(CFG.overrides or {}) do BALATRO_ADVISOR.config[k] = v end
     G.STEAM = nil
@@ -873,7 +943,7 @@ local function tick()
     if H.stable < CFG.settle then return end
     H.stable = 0
 
-    local ok, err = pcall(act)
+    local ok, err = pcall(CFG.keys and act_keys or act)
     H.act_count = (H.act_count or 0) + 1
     H.last_act = tostring(G.STATE) .. ":" .. tostring(err)
     if not ok then note_error("act_crash", err) end

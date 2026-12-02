@@ -71,15 +71,19 @@ local function make_enhanced_ability(orig_ability, enh_key)
     ab.bonus = cfg.bonus or 0
     ab.mult = cfg.mult or 0
     ab.x_mult = cfg.Xmult or cfg.x_mult or 1
+    ab.h_chips = cfg.h_chips or 0
     ab.h_mult = cfg.h_mult or 0
     ab.h_x_mult = cfg.h_x_mult or 0
     ab.p_dollars = cfg.p_dollars or 0
     ab.h_dollars = cfg.h_dollars or 0
+    ab.extra = cfg.extra ~= nil and cfg.extra or ab.extra
     ab.perma_bonus = (orig_ability and orig_ability.perma_bonus) or 0
     return ab
 end
 
-local function with_patched_cards(patches, eval_fn)
+-- Mutates live cards ONLY while yielding is locked so an abandoned coroutine can NEVER leave
+-- G.hand cards corrupted (e.g. a patched Glass card missing `ability.extra` crashing SMODS!).
+local function with_patched_cards(Engine, patches, eval_fn)
     local saved = {}
     for i, p in ipairs(patches) do
         local c = p.card
@@ -96,6 +100,8 @@ local function with_patched_cards(patches, eval_fn)
             has_seal = c.seal ~= nil,
         }
     end
+
+    if Engine and Engine.push_no_yield then Engine.push_no_yield() end
 
     for _, p in ipairs(patches) do
         local c = p.card
@@ -142,6 +148,10 @@ local function with_patched_cards(patches, eval_fn)
         c.seal = s.has_seal and s.seal or nil
     end
 
+    if Engine and Engine.pop_no_yield then Engine.pop_no_yield() end
+    -- Only yield AFTER every live card has been 100% restored (and only if no outer lock is active!)
+    if Engine and Engine.maybe_yield then Engine.maybe_yield() end
+
     if ok then return res end
     return nil
 end
@@ -167,7 +177,9 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
     if not hand_cards or #hand_cards == 0 or not base_play then return nil end
 
     local visible_hand = {}
+    local forced_card = nil -- Cerulean Bell keeps 1 card permanently selected in G.hand
     for _, c in ipairs(hand_cards) do
+        if c.ability and c.ability.forced_selection then forced_card = c end
         if c.facing ~= "back" then visible_hand[#visible_hand + 1] = c end
     end
     if #visible_hand == 0 then return nil end
@@ -177,20 +189,32 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
     local base_min = base_play.min or 0
     local base_ev = base_play.ev or 0
 
-    -- Ultra-fast evaluator (~4-6 DV.SIM calls, ~1ms, then yields immediately after restoring patches!)
+    -- Ultra-fast evaluator (~4-6 FastSim calls, <1ms). NEVER yields while cards/hands are patched;
+    -- callers yield ONLY after restoring live game state!
     local function eval_patched_hand(sim_hand)
-        Engine.set_yield_enabled(false)
+        if Engine.push_no_yield then Engine.push_no_yield() end
         local ok, r = pcall(function()
             return Engine.find_best_play(sim_hand, current_jokers, true, jinfo, needed, hands_left)
         end)
-        Engine.set_yield_enabled(true)
-        Engine.maybe_yield()
+        if Engine.pop_no_yield then Engine.pop_no_yield() end
         if ok then return r end
         return nil
+    end
+    local function patch_and_eval(patches)
+        return with_patched_cards(Engine, patches, function() return eval_patched_hand(hand_cards) end)
     end
 
     local function consider(cons, targets, sim_res, cost_tier, note, is_death)
         if not sim_res then return end
+        -- Cerulean Bell: any targeted consumable MUST include the forced_selection card, otherwise
+        -- highlighting targets leaves 1 extra card selected and exceeds max_highlighted!
+        if forced_card and targets and #targets > 0 then
+            local has_forced = false
+            for _, tc in ipairs(targets) do
+                if tc == forced_card then has_forced = true; break end
+            end
+            if not has_forced then return end
+        end
         local beats = needed > 0 and sim_res.min >= needed
         local improved = beats or (sim_res.ev > base_ev + 5) or (sim_res.min > base_min + 5) or (needed > 0 and sim_res.max >= needed and base_play.max < needed)
         if not improved then return end
@@ -236,7 +260,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                 local hdata = G.GAME and G.GAME.hands and G.GAME.hands[ht]
                 local has_obs = G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory
                 if hdata then
-                    Engine.set_yield_enabled(false)
+                    if Engine.push_no_yield then Engine.push_no_yield() else Engine.set_yield_enabled(false) end
                     local orig_l, orig_c, orig_m = hdata.level, hdata.chips, hdata.mult
                     local orig_cons = G.consumeables.cards
                     local without_p = {}
@@ -250,7 +274,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
 
                     hdata.level, hdata.chips, hdata.mult = orig_l, orig_c, orig_m
                     G.consumeables.cards = orig_cons
-                    Engine.set_yield_enabled(true)
+                    if Engine.pop_no_yield then Engine.pop_no_yield() else Engine.set_yield_enabled(true) end
                     Engine.maybe_yield()
 
                     if ok and r and (not has_obs or r.ev > base_ev * 1.02) then
@@ -270,7 +294,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         if hc.seal == "Red" then target = hc; break end
                     end
                     if target then
-                        local r = with_patched_cards({ { card = target, enh = spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                        local r = patch_and_eval({ { card = target, enh = spec.enh } })
                         consider(cons, { target }, r, tier, spec.label, false)
                     end
                 elseif spec.mode == "wild" then
@@ -288,21 +312,21 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         end
                     end
                     if target then
-                        local r = with_patched_cards({ { card = target, enh = spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                        local r = patch_and_eval({ { card = target, enh = spec.enh } })
                         consider(cons, { target }, r, tier, spec.label, false)
                     end
                 elseif spec.mode == "stone" then
                     -- Tower (Stone): put on weakest held card (gives +50 Chips free extra scoring card)
                     local target = held_list[1] or visible_hand[#visible_hand]
                     if target then
-                        local r = with_patched_cards({ { card = target, enh = spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                        local r = patch_and_eval({ { card = target, enh = spec.enh } })
                         consider(cons, { target }, r, tier, spec.label, false)
                     end
                 elseif spec.max == 1 then
                     -- Justice (Glass): test top 2 best played cards
                     for i = 1, math.min(2, #best_played) do
                         local c = best_played[i]
-                        local r = with_patched_cards({ { card = c, enh = spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                        local r = patch_and_eval({ { card = c, enh = spec.enh } })
                         consider(cons, { c }, r, tier, spec.label, false)
                     end
                 else
@@ -313,7 +337,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         patches[i] = { card = best_played[i], enh = spec.enh }
                     end
                     if #patches > 0 then
-                        local r = with_patched_cards(patches, function() return eval_patched_hand(hand_cards) end)
+                        local r = patch_and_eval(patches)
                         consider(cons, targets, r, tier, spec.label, false)
                     end
                 end
@@ -339,7 +363,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         targets[i] = off_suit[i]
                         patches[i] = { card = off_suit[i], suit = spec.suit }
                     end
-                    local r = with_patched_cards(patches, function() return eval_patched_hand(hand_cards) end)
+                    local r = patch_and_eval(patches)
                     consider(cons, targets, r, 2, "Make " .. spec.suit, false)
                 end
 
@@ -383,14 +407,14 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                 end
                 table.sort(cands, function(a, b) return a.prio > b.prio end)
                 if #cands >= 1 then
-                    local r1 = with_patched_cards({ { card = cands[1].card, rank_id = cands[1].nr } }, function() return eval_patched_hand(hand_cards) end)
+                    local r1 = patch_and_eval({ { card = cands[1].card, rank_id = cands[1].nr } })
                     consider(cons, { cands[1].card }, r1, 2, "Rank +1", false)
                 end
                 if #cands >= 2 then
-                    local r2 = with_patched_cards({
+                    local r2 = patch_and_eval({
                         { card = cands[1].card, rank_id = cands[1].nr },
                         { card = cands[2].card, rank_id = cands[2].nr },
-                    }, function() return eval_patched_hand(hand_cards) end)
+                    })
                     consider(cons, { cands[1].card, cands[2].card }, r2, 2, "Rank +1 x2", false)
                 end
 
@@ -410,7 +434,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                 local vic = ranked[#ranked]
                 for i = 1, math.min(2, #ranked - 1) do
                     local src = ranked[i]
-                    local r = with_patched_cards({ { card = vic, copy_from = src } }, function() return eval_patched_hand(hand_cards) end)
+                    local r = patch_and_eval({ { card = vic, copy_from = src } })
                     consider(cons, { vic, src }, r, 3, "Copy " .. Engine.format_cards({ src }), true)
                 end
 
@@ -418,7 +442,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             elseif key == "c_deja_vu" and #best_played >= 1 then
                 local target = best_played[1]
                 if target.seal ~= "Red" then
-                    local r = with_patched_cards({ { card = target, seal = "Red" } }, function() return eval_patched_hand(hand_cards) end)
+                    local r = patch_and_eval({ { card = target, seal = "Red" } })
                     consider(cons, { target }, r, 3, "Red Seal", false)
                 end
 
@@ -462,12 +486,30 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                     end
                 end
 
-            -- 9. Last-resort RNG consumables
+            -- 9. Last-resort RNG consumables (NEVER nuke a multi-Joker build with Hex/Ankh, and check slots!)
             elseif LAST_RESORT_RNG[key] and not fallback_rng then
-                fallback_rng = {
-                    consumable = cons, name = cons_name(cons), key = key,
-                    targets = {}, note = LAST_RESORT_RNG[key], is_rng_last_resort = true,
-                }
+                local jcards = (G.jokers and G.jokers.cards) or {}
+                local j_limit = (G.jokers and G.jokers.config and G.jokers.config.card_limit) or 5
+                local j_free = j_limit - #jcards
+                local non_eternal, uneditioned = 0, 0
+                for _, jj in ipairs(jcards) do
+                    if not (jj.ability and jj.ability.eternal) then non_eternal = non_eternal + 1 end
+                    if not jj.edition then uneditioned = uneditioned + 1 end
+                end
+                local needs_slot = (key == "c_judgement" or key == "c_wraith")
+                local destructive_joker = (key == "c_hex" or key == "c_ankh")
+                local usable = (not needs_slot or j_free > 0)
+                    and (not destructive_joker or (non_eternal <= 1 and #jcards >= 1))
+                    and (key ~= "c_hex" or uneditioned >= 1)
+                    and (key ~= "c_ectoplasm" or (uneditioned >= 1 and ((G.hand and G.hand.config and G.hand.config.card_limit) or 8) >= 6))
+                    and (key ~= "c_wheel_of_fortune" or uneditioned >= 1)
+                    and (type(cons.can_use_consumeable) ~= "function" or cons:can_use_consumeable())
+                if usable then
+                    fallback_rng = {
+                        consumable = cons, name = cons_name(cons), key = key,
+                        targets = {}, note = LAST_RESORT_RNG[key], is_rng_last_resort = true,
+                    }
+                end
             end
         end
     end
@@ -506,10 +548,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             for j = i + 1, math.min(3, #enh_entries) do
                 local a, b = enh_entries[i], enh_entries[j]
                 if a.target ~= b.target then
-                    local r = with_patched_cards(
-                        { { card = a.target, enh = a.spec.enh }, { card = b.target, enh = b.spec.enh } },
-                        function() return eval_patched_hand(hand_cards) end
-                    )
+                    local r = patch_and_eval({ { card = a.target, enh = a.spec.enh }, { card = b.target, enh = b.spec.enh } })
                     if r and r.min >= needed then
                         combo_win = { first = a, second_name = b.name, score = r }
                         break
@@ -525,14 +564,14 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             local ee = enh_entries[1]
             local hdata = G.GAME and G.GAME.hands and G.GAME.hands[pe.ht]
             if hdata then
-                Engine.set_yield_enabled(false)
+                if Engine.push_no_yield then Engine.push_no_yield() else Engine.set_yield_enabled(false) end
                 local orig_l, orig_c, orig_m = hdata.level, hdata.chips, hdata.mult
                 hdata.level, hdata.chips, hdata.mult = orig_l + 1, orig_c + (hdata.l_chips or 0), orig_m + (hdata.l_mult or 0)
                 local ok, r = pcall(function()
-                    return with_patched_cards({ { card = ee.target, enh = ee.spec.enh } }, function() return eval_patched_hand(hand_cards) end)
+                    return patch_and_eval({ { card = ee.target, enh = ee.spec.enh } })
                 end)
                 hdata.level, hdata.chips, hdata.mult = orig_l, orig_c, orig_m
-                Engine.set_yield_enabled(true)
+                if Engine.pop_no_yield then Engine.pop_no_yield() else Engine.set_yield_enabled(true) end
                 Engine.maybe_yield()
                 if ok and r and r.min >= needed then
                     combo_win = { first = { cons = pe.cons, key = cons_key(pe.cons), name = pe.name, target = nil }, second_name = ee.name, score = r }
@@ -540,29 +579,79 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             end
         end
 
+        -- Test Suit Tarot + Enhancement combo (e.g. Sun/World/Star/Moon completes Flush + Justice/Chariot/Empress wins!)
+        if not combo_win and #enh_entries >= 1 then
+            local ee = enh_entries[1]
+            for _, cons in ipairs(G.consumeables.cards) do
+                local sk = cons_key(cons)
+                if not cons.debuff and cons.facing ~= "back" and SUIT_TAROTS[sk] then
+                    local spec = SUIT_TAROTS[sk]
+                    local on_suit, off_suit = 0, {}
+                    for _, c in ipairs(visible_hand) do
+                        local is_t = (c.base and c.base.suit == spec.suit) or (c.ability and c.ability.effect == "Wild Card")
+                        if is_t then on_suit = on_suit + 1
+                        elseif not (c.ability and c.ability.effect == "Stone Card") then off_suit[#off_suit + 1] = c end
+                    end
+                    if on_suit + math.min(spec.max, #off_suit) >= 5 and #off_suit > 0 then
+                        local need_k = math.min(spec.max, #off_suit, math.max(1, 5 - on_suit))
+                        local stargets, patches = {}, {}
+                        for i = 1, need_k do
+                            stargets[i] = off_suit[i]
+                            patches[#patches + 1] = { card = off_suit[i], suit = spec.suit }
+                        end
+                        patches[#patches + 1] = { card = ee.target, enh = ee.spec.enh }
+                        local r = patch_and_eval(patches)
+                        if r and r.min >= needed then
+                            combo_win = {
+                                first = { cons = cons, key = sk, name = cons_name(cons), targets = stargets },
+                                second_name = ee.name,
+                                score = r,
+                            }
+                            break
+                        end
+                    end
+                end
+            end
+        end
+
         if combo_win then
             local f = combo_win.first
-            best_opt = {
-                consumable = f.cons,
-                name = f.name,
-                key = f.key,
-                targets = f.target and { f.target } or {},
-                score = combo_win.score,
-                gain_ev = combo_win.score.ev - base_ev,
-                beats_blind = true,
-                cost_tier = 2,
-                note = "Combo with " .. combo_win.second_name,
-                is_death = false,
-                chain_next = combo_win.second_name,
-            }
+            local f_targets = f.targets or (f.target and { f.target } or {})
+            local cb_ok = true
+            if forced_card and #f_targets > 0 then
+                cb_ok = false
+                for _, tc in ipairs(f_targets) do
+                    if tc == forced_card then cb_ok = true; break end
+                end
+            end
+            if cb_ok then
+                best_opt = {
+                    consumable = f.cons,
+                    name = f.name,
+                    key = f.key,
+                    targets = f_targets,
+                    score = combo_win.score,
+                    gain_ev = combo_win.score.ev - base_ev,
+                    beats_blind = true,
+                    cost_tier = 2,
+                    note = "Combo with " .. combo_win.second_name,
+                    is_death = false,
+                    chain_next = combo_win.second_name,
+                }
+            end
         end
     end
 
     local pace = needed / math.max(1, hands_left)
     local is_final_hand = (hands_left <= 1)
     local is_desperate = is_final_hand or (discards_left == 0 and base_ev < pace * 0.85)
+    local on_boss = G.GAME and G.GAME.blind and G.GAME.blind.boss
 
     if best_opt then
+        -- Protect Glass (Justice) from being burned casually on non-Boss early hands when not desperate
+        if best_opt.key == "c_justice" and not is_desperate and not on_boss and hands_left >= 2 then
+            return nil
+        end
         if best_opt.chain_next then
             best_opt.urgent = true
             best_opt.urgency_reason = "COMBO w/ " .. best_opt.chain_next .. " WINS!"
