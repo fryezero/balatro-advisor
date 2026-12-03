@@ -15,7 +15,8 @@ An in-game Steamodded advisor for **Balatro**. It recommends what to play and di
 - **Shop decisions tied to survival.** Each Joker lineup is judged by its chance to clear the coming Boss and the two after it, simulated with the Boss's own effect where that is possible (suit and face-card debuffs, The Flint, The Arm, The Hook, The Needle, The Water). Cash is held for interest while the run is safe and spent when it is not.
 - **Uses Tarots, Planets and Spectrals to build the deck,** not only to survive: as soon as a card has a worthwhile target it is recommended, with the targets, via `[4]`.
 - **Safe-to-Farm Pre-Win Engine:** when your hand already beats the blind, checks risk-free farms first (**Burnt Joker**, **Mail-In Rebate**, **Trading Card**, **Purple Seals**, **Faceless**, **DNA**, **Sixth Sense**, **Vagabond**, **Gold Seals**).
-- **Blueprint & Brainstorm phase swaps,** Joker ordering (it keeps Ceremonial Dagger away from Jokers you want to keep), played-card ordering, all 5 Booster Pack types, all Skip Tags and all Boss Blinds.
+- **Blueprint & Brainstorm phase swaps,** Joker ordering, played-card ordering, all 5 Booster Pack types, all Skip Tags and all Boss Blinds.
+- **Feeds Ceremonial Dagger.** At Blind Select it places a Joker worth less than the Mult Dagger would gain (an expired Perishable, a grown Egg, a weak Joker) to Dagger's right, and otherwise parks Dagger on the far right so it eats nothing. The panel shows `[3] Dagger eats <Joker> (+N Mult)`.
 - **Ante 8 Win vs Endless Mode & calculator toggle:** **`[M]`** switches strategy mode, **`[P]`** toggles the live score preview (`DVPreview`), and everything is configurable in **Mods → Balatro Advisor → Config**.
 - **Deck-aware across all 15 vanilla decks & all 8 stakes.** Inspects actual deck composition (suits, faces, ranks, enhancements, seals, slot/hand limits, interest rules, ante scaling) and stake modifiers (Eternal, Perishable, Rental, 2-discard scaling) so Ghost, Plasma, Abandoned, Checkered, Painted, Black, Green, Nebula, Magic, Zodiac, Anaglyph, Erratic, and higher-stake runs all get tailored shop, pack, consumable, and skip advice.
 - **Actionable Boss & scaling protection:** recommends selling `Luchador` against lethal Bosses or weakest Joker on `Verdant Leaf` right from the hand HUD, enforces `Cerulean Bell` forced selection on consumables, protects `Ride the Bus` and `Obelisk` across multi-hand plays, and supports `[1]` preselect + `[Space]` confirm across every screen.
@@ -25,12 +26,15 @@ An in-game Steamodded advisor for **Balatro**. It recommends what to play and di
 
 Measured with the autopilot harness in [`harness/`](harness/README.md), which plays full seeded runs doing exactly what the advisor says:
 
-- **Red Deck, White Stake (400 held-out runs, v3.0 → v3.1):**
+- **Red Deck, White Stake (400 runs, seeds `ADV1001..1400`):**
 
 | Version | Runs won | Blinds passed (of 24) | Hands mis-scored by FastSim |
 |---|---|---|---|
 | v3.0.0 | 44.5% (178 of 400) | 18.2 | 10.2% |
 | v3.1.0 | 70.5% (282 of 400) | 21.2 | under 0.1% |
+| v3.2.0 | 76.0% (304 of 400) | 21.8 | under 0.1% |
+
+- **v3.2 vs v3.3 on 400 seeds never used for tuning (`ADV6001..6400`):** v3.2.0 75.2%, v3.3.0 74.0%, with the same blinds passed (21.8). v3.3 plays like v3.2 apart from feeding Ceremonial Dagger, so this gap is run-to-run noise. A dozen further shop and play changes tested overnight on 2026-12-02 did not beat v3.2 on fresh seeds; they are kept as opt-in switches (see [harness/README.md](harness/README.md#experiment-switches)).
 
 - **All 15 Vanilla Decks (White Stake, exact paired seeds `ADV2001..2010`, 150 runs) & 20-run/deck validation (`ADV2001..2020`, 300 runs, 0 errors):**
 
@@ -152,7 +156,7 @@ game actually produced. The harness never touches your real save, profile or Ste
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v3.2 loaded (all 15 decks + higher stakes + FastSim + quick actions)!
+  Balatro Advisor v3.3 loaded (all 15 decks + higher stakes + FastSim + quick actions + Dagger feeding)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

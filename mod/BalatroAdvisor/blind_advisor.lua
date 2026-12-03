@@ -68,6 +68,92 @@ local function deterministic_seed(ante, boss_key)
     return math.max(1, h)
 end
 
+-- Jokers whose worth is not in the score of the hand they are played with: money, slots, hands,
+-- rule changes, copies, future growth. Ceremonial Dagger never eats these unless they are dead.
+local DAGGER_KEEP = {
+    j_blueprint = true, j_brainstorm = true, j_chicot = true, j_mr_bones = true, j_luchador = true,
+    j_showman = true, j_four_fingers = true, j_shortcut = true, j_smeared = true, j_pareidolia = true,
+    j_splash = true, j_ring_master = true, j_astronomer = true, j_cartomancer = true, j_hallucination = true,
+    j_vagabond = true, j_superposition = true, j_seance = true, j_sixth_sense = true, j_dna = true,
+    j_certificate = true, j_marble = true, j_riff_raff = true, j_perkeo = true, j_midas_mask = true,
+    j_vampire = true, j_burglar = true, j_juggler = true, j_drunkard = true, j_troubadour = true,
+    j_merry_andy = true, j_turtle_bean = true, j_oops = true, j_credit_card = true, j_chaos = true,
+    j_diet_cola = true, j_invisible = true, j_matador = true, j_gift = true, j_swashbuckler = true,
+    j_space = true, j_burnt = true, j_hit_the_road = true, j_cavendish = true, j_gros_michel = true,
+    j_trading = true, j_8_ball = true, j_hiker = true, j_to_do_list = true, j_todo_list = true,
+}
+
+-- Mean best-play score of a lineup over sampled hands from the deck (same hands for every lineup)
+local function lineup_strength(Engine, lineup, ante, boss_key)
+    if not Engine.build_outlook or not G.playing_cards or #G.playing_cards < 5 then return nil end
+    local linfo = Engine.get_joker_info(lineup)
+    local ob = Engine.build_outlook(lineup, linfo, 1e12, 4, 0, {
+        deck = G.playing_cards, neutral_blind = true, seed = deterministic_seed(ante, "dagger" .. tostring(boss_key)),
+        samples = 12, cands = 0,
+    })
+    if not ob then return nil end
+    local sum = 0
+    for i = 1, ob.n do sum = sum + math.log(math.max(1, ob.base[i])) end
+    return sum / ob.n
+end
+
+-- The Joker Ceremonial Dagger should eat this blind, or nil. Returns { card, name, gain }.
+function BlindAdvisor.pick_dagger_food(Engine, dagger, others, prof, ante, boss_key)
+    local function joker_key(j) return j.config and j.config.center and j.config.center.key end
+    local dagger_mult = tonumber(dagger.ability and dagger.ability.mult) or 0
+    local function fed(j)
+        local gain = 2 * (tonumber(j.sell_cost) or 0)
+        local ab = setmetatable({ mult = dagger_mult + gain }, { __index = dagger.ability })
+        return setmetatable({ ability = ab }, { __index = dagger }), gain
+    end
+    local function name_of(j)
+        return tostring((j.ability and j.ability.name) or (j.config and j.config.center and j.config.center.name) or "Joker")
+    end
+
+    local cands = {}
+    for _, j in ipairs(others) do
+        local ab = j.ability or {}
+        local key = joker_key(j)
+        local eternal = ab.eternal
+        local expired = ab.perishable and (tonumber(ab.perish_tally) or 1) <= 0
+        if not eternal and (tonumber(j.sell_cost) or 0) >= 1 then
+            if expired or (j.debuff and ab.perishable) then
+                cands[#cands + 1] = { card = j, free = true }
+            elseif key == "j_egg" then
+                -- an Egg is grown to be cashed in; once it is worth a few dollars Dagger turns it into Mult
+                if (tonumber(j.sell_cost) or 0) >= math.max(6, 2 * ante) or ante >= 7 then cands[#cands + 1] = { card = j, free = true } end
+            elseif not DAGGER_KEEP[key] and not SCALING_JOKERS[key] and not ECON_JOKERS[key] then
+                cands[#cands + 1] = { card = j, free = false }
+            end
+        end
+    end
+    if #cands == 0 then return nil end
+
+    -- current strength: Dagger left of its food is irrelevant to scoring order, so compare lineups
+    -- with Dagger in the same place
+    local cur = lineup_strength(Engine, (function() local t = {}; for i, j in ipairs(others) do t[i] = j end; t[#t + 1] = dagger; return t end)(), ante, boss_key)
+    if not cur then return nil end
+    local best = nil
+    for _, c in ipairs(cands) do
+        local lineup = {}
+        for _, j in ipairs(others) do
+            if j ~= c.card then lineup[#lineup + 1] = j end
+        end
+        local fd, gain = fed(c.card)
+        lineup[#lineup + 1] = fd
+        local s = lineup_strength(Engine, lineup, ante, boss_key)
+        -- a Joker that adds nothing to the score is free food; otherwise Dagger must score more with
+        -- the extra Mult than the eaten Joker did (log scale: 0.02 = about 2% higher scores)
+        if s and (s - cur) >= (c.free and -0.05 or 0.02) then
+            local margin = s - cur
+            if not best or margin > best.margin then
+                best = { card = c.card, name = name_of(c.card), gain = gain, margin = margin }
+            end
+        end
+    end
+    return best
+end
+
 -- Simulate actual probability of clearing the upcoming Boss Blind using Engine.build_outlook
 function BlindAdvisor.simulate_boss_clear(Engine, boss_key, ante, jokers, jinfo)
     if not Engine or not Engine.build_outlook or not Engine.outlook_p then return nil, nil, nil end
@@ -417,19 +503,32 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         end
     end
 
-    -- Ceremonial Dagger destroys the Joker to its right when a blind is selected. Park it at the far
-    -- right so it eats nothing (the in-hand sort moves it back for scoring afterwards).
+    -- Ceremonial Dagger destroys the Joker to its right when a blind is selected and gains twice that
+    -- Joker's sell value as permanent Mult. Feed it a Joker that is worth less than that, otherwise
+    -- park it at the far right so it eats nothing (the in-hand sort moves it back for scoring).
     do
         local dagger = prof.jinfo.by_key["j_ceremonial"]
         local base = (joker_opt and joker_opt.order) or (G.jokers and G.jokers.cards) or {}
-        if dagger and not dagger.debuff and #base >= 2 and base[#base] ~= dagger then
-            local order = {}
+        if dagger and not dagger.debuff and #base >= 2 then
+            local others = {}
             for _, j in ipairs(base) do
-                if j ~= dagger then order[#order + 1] = j end
+                if j ~= dagger then others[#others + 1] = j end
+            end
+            local food = (cfg.dagger_feed ~= false) and BlindAdvisor.pick_dagger_food(Engine, dagger, others, prof, ante, boss_key) or nil
+            local order = {}
+            for _, j in ipairs(others) do
+                if j ~= (food and food.card) then order[#order + 1] = j end
             end
             order[#order + 1] = dagger
-            if #order == #base then
-                joker_opt = { order = order, gain = 0, phase_label = "Dagger far right (protects Jokers)" }
+            if food then order[#order + 1] = food.card end
+            local changed = false
+            for i, j in ipairs(order) do
+                if base[i] ~= j then changed = true end
+            end
+            if #order == #base and (changed or food) then
+                local label = food and string.format("Dagger eats %s (+%d Mult)", food.name, food.gain)
+                    or "Dagger far right (protects Jokers)"
+                joker_opt = { order = order, gain = 0, phase_label = label, dagger_food = food and food.card or nil }
             end
         end
     end

@@ -47,8 +47,12 @@ end
 check("pair of aces, no joker", 64)
 check("Canio x3", 192, { jokers = { J("j_caino", { caino_xmult = 3, extra = 1 }) } })
 local loyalty = { extra = { Xmult = 4, every = 5 }, hands_played_at_create = 0 }
-check("Loyalty Card on its firing hand", 256, { jokers = { J("j_loyalty_card", loyalty) }, hands_played = 5 })
-check("Loyalty Card otherwise", 64, { jokers = { J("j_loyalty_card", loyalty) }, hands_played = 3 })
+local small = { name = "Small Blind" }
+check("Loyalty Card on its firing hand", 256, { jokers = { J("j_loyalty_card", loyalty) }, hands_played = 5, blind = small })
+check("Loyalty Card otherwise", 64, { jokers = { J("j_loyalty_card", loyalty) }, hands_played = 3, blind = small })
+BALATRO_ADVISOR = { config = { future_ev = true } }
+check("Loyalty Card in a forward estimate (future_ev): x4 one hand in six", 96, { jokers = { J("j_loyalty_card", loyalty) }, hands_played = 3 })
+BALATRO_ADVISOR = nil
 check("Erosion, 40-card deck with 38 left", 320, { jokers = { J("j_erosion", { extra = 4 }) }, deck_n = 38, start_n = 40 })
 check("Erosion, full 52", 64, { jokers = { J("j_erosion", { extra = 4 }) } })
 

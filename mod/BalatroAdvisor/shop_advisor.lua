@@ -1105,6 +1105,12 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                             val = val * 0.35
                         end
                         local is_survival_v = IMMEDIATE_SURVIVAL_VOUCHERS[key] == true
+                        -- A Voucher is a long-term upgrade: with fewer than two Jokers early on, the same
+                        -- money buys the Joker that gets the run past its first Bosses
+                        local n_jokers = #(G.jokers and G.jokers.cards or {})
+                        if tune.weak_voucher_guard == true and ante <= 3 and n_jokers <= 1 and dollars < 25 then
+                            val = val * 0.35
+                        end
                         if key == "v_hieroglyph" and hands_rd <= 4 and (ante >= 5 or (stake >= 3 and ante >= 4)) then
                             val = val * 0.40 -- Dropping from 4 -> 3 hands right before mid/late Bosses costs 25% ceiling!
                         end
@@ -1174,6 +1180,13 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     local is_pack = (mode == "BUFFOON_PACK")
     local area = is_pack and G.pack_cards or G.shop_jokers
     if not area or not area.cards then return nil end
+    -- stable_shop_seed (experiment): the same sample hands for every decision in one shop visit, so the
+    -- pace estimate does not flip between AHEAD and BEHIND from one reroll to the next
+    local cfg0 = Engine.get_config and Engine.get_config() or {}
+    if cfg0.stable_shop_seed == true and Engine.reseed_key then
+        Engine.reseed_key(tostring(G.GAME.pseudorandom and G.GAME.pseudorandom.seed) .. ":" .. tostring(G.GAME.round)
+            .. ":" .. tostring(#(G.playing_cards or {})) .. ":" .. tostring(mode))
+    end
 
     local offer_jokers = {}
     for _, c in ipairs(area.cards) do
@@ -1574,6 +1587,11 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     end
 
     local pace_for_value = (cfg.econ_by_pace ~= false and boss_clear_p ~= nil) and kc_status or nil
+    -- Long-term value only pays off if the run survives the coming Boss: scale it by how safe that is
+    local survival_mult = 1
+    if cfg.survival_strat == true and boss_clear_p and not is_endless then
+        survival_mult = 0.55 + 0.45 * math.min(1, boss_clear_p / 0.8)
+    end
     -- Rank sellable current Jokers by strategic value so we only simulate swapping the 3 weakest!
     local sellable = {}
     local fresh = bought_this_visit(current_jokers, is_pack)
@@ -1603,7 +1621,21 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             end
         end
     end
-    table.sort(sellable, function(a, b) return a.strat < b.strat end)
+    -- Weakest first by what selling actually costs: the score the Joker adds now plus its long-term
+    -- value. Ranking by long-term value alone kept a Joker that adds nothing (an econ Joker late on)
+    -- out of every swap while scoring Jokers were offered.
+    if cfg.swap_by_removal == true and #sellable > 1 and #samples > 0 then
+        for _, e in ipairs(sellable) do
+            local without = {}
+            for _, o in ipairs(current_jokers) do if o ~= e.card then without[#without + 1] = o end end
+            local sw = evaluate_lineup_fast(Engine, samples, without, false)
+            local loss_pct = math.max(-20, math.min(180, (base_score - sw) / safe_base * 100))
+            e.removal = loss_pct + e.strat * survival_mult
+        end
+        table.sort(sellable, function(a, b) return a.removal < b.removal end)
+    else
+        table.sort(sellable, function(a, b) return a.strat < b.strat end)
+    end
     table.sort(sell_alerts, function(a, b) return a.priority > b.priority end)
 
     local best_rec = nil
@@ -1613,7 +1645,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         local cost = is_pack and 0 or (tonumber(offer.cost) or 0)
         local is_neg = offer.edition and offer.edition.negative
         local strat_val, strat_note = strategic_value(offer, ante, econ_count, false, pace_for_value, env_meta)
-        strat_val = strat_val * (tonumber(cfg.strat_scale) or 1)
+        strat_val = strat_val * (tonumber(cfg.strat_scale) or 1) * survival_mult
         local okey = joker_key(offer)
         local ometa = STRATEGIC_JOKERS[okey]
         local is_active_xmult = ((ometa and (ometa.cat == "xmult" or ometa.cat == "copy") and strat_val >= 22)
@@ -1709,7 +1741,12 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                     local score_pts = math.max(-100, math.min(180, pct_gain)) * pct_w + clear_points(lineup)
                     local int_loss = is_pack and 0 or interest_penalty(dollars, math.max(0, net_spend))
                     local cost_pen = is_pack and 0 or (math.max(0, net_spend) * 1.8 + int_loss * 7.5 + save_penalty(net_spend))
-                    local net_val = score_pts + (strat_val - old_strat) - cost_pen - 10
+                    local strat_diff = strat_val - old_strat * survival_mult
+                    -- Right before a Boss, don't trade away score now for long-term value
+                    if cfg.preboss_swap_guard == true and before_boss and score_pts < 0 and strat_diff > 0 then
+                        strat_diff = strat_diff * 0.4
+                    end
+                    local net_val = score_pts + strat_diff - cost_pen - 10
 
                     local rec = {
                         type = "SWAP", buy_card = offer, buy_area = area, sell_card = old_j, cost = cost, sell_val = sell_val,
@@ -1776,6 +1813,13 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     local action, headline, subline, buy_card, buy_area, sell_card = "SKIP", "", "", nil, nil, nil
     local top_sell = sell_alerts[1]
     local buy_threshold = is_pack and -15 or ((kc_status == "BEHIND" and 11 or 16) + (tonumber(cfg.buy_threshold_shift) or 0))
+    -- Empty Joker slots early on are lost power every round: a Joker that scores goes in at a lower bar
+    local slot_fill = cfg.slot_fill == true and not is_pack and free_slots >= 2 and ante <= 5
+    if slot_fill and best_rec and best_rec.type == "BUY" and best_rec.buy_area == G.shop_jokers
+        and best_rec.buy_card and best_rec.buy_card.ability and best_rec.buy_card.ability.set == "Joker"
+        and (best_rec.pct_gain or 0) >= 12 then
+        buy_threshold = buy_threshold - 8
+    end
     -- A plain pack pick into an empty slot is free, so almost anything is worth taking. Swapping an
     -- owned Joker out is not free, and Rental (-$3/rd) pack picks are not free when low on cash!
     if is_pack and best_rec then
@@ -1859,7 +1903,21 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                 -- Right before an Ante 5-7 Boss with shaky odds: spend down to $15 (or $10 if <2 xMult)
                 cash_floor = math.min(cash_floor, (xmult_owned < 2) and 10 or 15)
             end
+            -- Interest above $25 (Seed Money / Money Tree) is only worth keeping while the run is safe:
+            -- otherwise dying with $50-$100 in the bank is the most common way rich runs are lost.
+            if cfg.excess_cash == true and kc_status ~= "AHEAD" then
+                cash_floor = math.min(cash_floor, no_interest and 8 or 25)
+            end
+            -- xmult_hunt (opt-in experiment): reroll down to $15 while short of two xMult Jokers in antes 3-6.
+            -- Measured 5 points WORSE over 400 paired runs: the lost interest costs more than the finds.
+            if cfg.xmult_hunt == true and xmult_owned < 2 and ante >= 3 and ante <= 6 then
+                cash_floor = math.min(cash_floor, 15)
+            end
             local reroll_cap = (before_boss and ante >= 5 and boss_clear_p and boss_clear_p < 0.75) and 14 or 12
+            if cfg.excess_cash == true and dollars - cash_floor >= 30 then
+                -- plenty of spare cash: keep rerolling past the usual price ceiling
+                reroll_cap = math.max(reroll_cap, math.min(20, math.floor((dollars - cash_floor) / 3)))
+            end
             if all_in then
                 cash_floor = last_ante and 0 or 5
                 reroll_cap = last_ante and 30 or 16
@@ -1876,6 +1934,8 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             local min_post_reroll = (all_in and not last_ante) and 5 or 0
             local want_reroll = (dollars - reroll_cost >= bankrupt_at) and (
                 (reroll_cost == 0)
+                -- two or more empty Joker slots: look for Jokers rather than bank interest
+                or (slot_fill and reroll_cost <= 8 and dollars - reroll_cost >= 10)
                 or (dollars - reroll_cost >= math.max(cash_floor, min_post_reroll) and reroll_cost <= reroll_cap)
                 or (jinfo.by_key["j_flash"] and dollars - reroll_cost >= math.max(10, cash_floor - 5))
                 or (kc_status == "BEHIND" and (free_slots > 0 or (ante >= 4 and boss_clear_p and boss_clear_p < 0.35)) and dollars - reroll_cost >= 6 and reroll_cost <= 9)
@@ -1884,7 +1944,8 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             if want_reroll then
                 action = "REROLL"
                 headline = string.format("REROLL SHOP ($%d) - %s (Floor: $%d)", reroll_cost,
-                    all_in and "All in: this Boss needs more power" or (kc_status == "BEHIND" and "Need power!" or "Above interest cap"), cash_floor)
+                    all_in and "All in: this Boss needs more power" or (kc_status == "BEHIND" and "Need power!"
+                        or ((slot_fill and dollars - reroll_cost < cash_floor) and (free_slots .. " empty Joker slots") or "Above interest cap")), cash_floor)
                 subline = econ_tarot_tip or (kc_tag .. (missing.xmult and ante >= 3 and "  |  Hunting xMult" or ""))
             else
                 action = "SKIP"

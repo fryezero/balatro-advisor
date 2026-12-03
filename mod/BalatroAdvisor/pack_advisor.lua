@@ -287,11 +287,76 @@ local function pick_hand_targets(hand_cards, prof, count, mode)
     return out
 end
 
+-- Average best-play score over sample hands from the deck, optionally with one hand type levelled up.
+-- The same hands are used for every call (fixed seed), so differences between Planets are not noise.
+local function planet_sim_gains(Engine, hand_types)
+    local deck = G.playing_cards
+    if not Engine.find_best_play or not Engine.fast_sim or not deck or #deck < 8 or not G.GAME.hands then return nil end
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    -- opt-in: measured slightly worse than the build heuristic (400 paired runs), kept for experiments
+    if cfg.planet_sim ~= true then return nil end
+    local jokers = (G.jokers and G.jokers.cards) or {}
+    local jinfo = Engine.get_joker_info(jokers)
+    local hsz = math.min((G.hand and G.hand.config and G.hand.config.card_limit) or 8, #deck)
+    local rs = 7919
+    local function rnd(a, b)
+        rs = (rs * 48271) % 2147483647
+        return a + (rs - 1) % (b - a + 1)
+    end
+    local pool = {}
+    for i, c in ipairs(deck) do pool[i] = setmetatable({ facing = "front" }, { __index = c }) end
+    local hands = {}
+    for k = 1, 14 do
+        for j = 1, hsz do
+            local r = rnd(j, #pool)
+            pool[j], pool[r] = pool[r], pool[j]
+        end
+        local h = {}
+        for j = 1, hsz do h[j] = pool[j] end
+        hands[k] = h
+    end
+    if Engine.push_no_yield then Engine.push_no_yield() end
+    local function avg()
+        local env = Engine.fast_sim.make_env(jokers, nil, true)
+        local cc, sum = {}, 0
+        for _, h in ipairs(hands) do
+            local r = Engine.find_best_play(h, jokers, true, jinfo, nil, nil, nil, true, true, env, cc)
+            sum = sum + math.log(math.max(1, r and r.ev or 0))
+        end
+        return sum / #hands
+    end
+    local ok, base = pcall(avg)
+    local gains = {}
+    if ok then
+        for _, ht in ipairs(hand_types) do
+            local h = G.GAME.hands[ht]
+            if h and gains[ht] == nil then
+                local lv, ch, mu = h.level, h.chips, h.mult
+                h.level, h.chips, h.mult = lv + 1, ch + (h.l_chips or 0), mu + (h.l_mult or 0)
+                local ok2, v = pcall(avg)
+                h.level, h.chips, h.mult = lv, ch, mu
+                -- average % increase in score (log scale)
+                gains[ht] = ok2 and (math.exp(v - base) - 1) * 100 or 0
+            end
+        end
+    end
+    if Engine.pop_no_yield then Engine.pop_no_yield() end
+    return ok and gains or nil
+end
+
 -- ============================================================
 -- 1. CELESTIAL PACK (Planets)
 -- ============================================================
 local function analyze_planet_pack(Engine, pack_cards, prof)
     local best = nil
+    local offered = {}
+    for _, c in ipairs(pack_cards) do
+        local ht = c.ability and c.ability.consumeable and c.ability.consumeable.hand_type
+        if ht then offered[#offered + 1] = ht end
+    end
+    -- Simulated value of each offered Planet: how much it raises the score of hands drawn from this
+    -- deck with these Jokers. Ties and near-ties fall back to the build heuristic below.
+    local sim = planet_sim_gains(Engine, offered)
     for _, c in ipairs(pack_cards) do
         local key = card_key(c)
         if key == "c_black_hole" then
@@ -302,6 +367,7 @@ local function analyze_planet_pack(Engine, pack_cards, prof)
         if ht then
             local h = G.GAME and G.GAME.hands and G.GAME.hands[ht]
             local s = (prof.hand_scores[ht] or 0) + (prof.has_constellation and 20 or 0)
+            if sim and sim[ht] then s = sim[ht] * 4 + s * 0.25 end
             local note = string.format("%s Lv.%d -> %d (+%dC, +%dM)",
                 ht, (h and h.level or 1), (h and h.level or 1) + 1,
                 (h and h.l_chips or 0), (h and h.l_mult or 0))

@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
    - **Linux (Proton):** `~/.local/share/Steam/steamapps/compatdata/2379780/pfx/drive_c/users/steamuser/AppData/Roaming/Balatro/Mods/lovely/log/`
 4. **Confirm this line appears with zero errors:**
    ```
-   Balatro Advisor v3.1 loaded (FastSim scoring + round solver + boss-clear shop model)!
+   Balatro Advisor v3.3 loaded (all 15 decks + higher stakes + FastSim + quick actions + Dagger feeding)!
    ```
 
 ## 3. Common Pitfalls Already Handled by the Installer

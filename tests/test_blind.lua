@@ -123,5 +123,37 @@ G.GAME.round_resets.blind_states = { Small = "Skipped", Big = "Select", Boss = "
 r = Blind.analyze(Engine, Pack)
 check("refuses Ante 1 Big Blind Boss Tag double-skip with 0 Jokers", r and r.action == "PLAY_BLIND", r and (r.action .. " | " .. tostring(r.headline)))
 
+
+-- Ceremonial Dagger
+local function dagger_case(food)
+    local dagger = J("j_ceremonial", { mult = 6 }, 2)
+    local strong = J("j_cavendish", { extra = { Xmult = 3 } }, 1); strong.sell_cost = 2
+    local jokers = { dagger, strong }
+    if food then jokers[#jokers + 1] = food end
+    setup({ on_deck = "Small", ante = 3, boss = "bl_hook", jokers = jokers })
+    return Blind.analyze(Engine, Pack), dagger, strong
+end
+local function order_keys(r)
+    local t = {}
+    for i, j in ipairs((r and r.joker_opt and r.joker_opt.order) or {}) do t[i] = j.config.center.key end
+    return table.concat(t, ",")
+end
+local expired = J("j_joker", { mult = 4, perishable = true, perish_tally = 0 }); expired.debuff = true
+r = dagger_case(expired)
+check("Dagger eats an expired Perishable", r and r.joker_opt and r.joker_opt.dagger_food == expired, order_keys(r))
+local egg = J("j_egg", { extra = 3 }); egg.sell_cost = 9
+r = dagger_case(egg)
+check("Dagger eats a grown Egg", r and r.joker_opt and r.joker_opt.dagger_food == egg, order_keys(r))
+local weak = J("j_joker", { mult = 4 }); weak.sell_cost = 4
+r = dagger_case(weak)
+check("Dagger eats plain Joker worth less than +8 Mult", r and r.joker_opt and r.joker_opt.dagger_food == weak, order_keys(r))
+local bp = J("j_blueprint", {}, 3); bp.sell_cost = 5
+r = dagger_case(bp)
+check("Dagger never eats Blueprint (parks far right)", r and r.joker_opt and not r.joker_opt.dagger_food
+    and r.joker_opt.order[#r.joker_opt.order].config.center.key == "j_ceremonial", order_keys(r))
+local eternal = J("j_joker", { mult = 4, eternal = true }); eternal.sell_cost = 4
+r = dagger_case(eternal)
+check("Dagger never targets an Eternal Joker", r and not (r.joker_opt and r.joker_opt.dagger_food), order_keys(r))
+
 print(fails == 0 and "ALL BLIND CHECKS PASS" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

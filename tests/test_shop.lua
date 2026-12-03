@@ -22,7 +22,9 @@ local function J(key, ab, cost, rarity)
         sell_cost = math.floor((cost or 4) / 2), cost = cost or 4, facing = "front", sort_id = next_id }
 end
 
+local setup_n = 0
 local function setup(o)
+    setup_n = setup_n + 1
     local hands = {}
     for name, v in pairs(BASE) do
         hands[name] = { chips = v[1], mult = v[2], played = (name == "Pair") and 5 or 0, level = 1, l_chips = 10, l_mult = 1, visible = true, played_this_round = 0 }
@@ -45,7 +47,7 @@ local function setup(o)
             blind = { name = "Small Blind", chips = 300, disabled = true },
             current_round = { hands_left = 4, discards_left = 3, discards_used = 0, hands_played = 0, reroll_cost = 5 },
             round_resets = { ante = o.ante or 2, hands = 4, discards = 3, blind_choices = { Boss = o.boss or "bl_hook" } },
-            used_vouchers = {}, round = 3, pseudorandom = { seed = "SHOP" }, win_ante = 8 },
+            used_vouchers = {}, round = 3, pseudorandom = { seed = "SHOP" .. setup_n }, win_ante = 8 },
     }
     Engine.set_config(o.config or {})
     Engine.reseed()
@@ -188,5 +190,31 @@ local duo_off = J("j_duo", { x_mult = 2, type = "Pair" }, 8, 3)
 setup({ offers = { photo_off, duo_off }, jokers = { bus_owned }, dollars = 30, ante = 4 })
 r = Shop.analyze(Engine, "SHOP", Pack)
 check("Ride the Bus (+16) picks Duo over anti-synergy Photograph", r and r.buy_card == duo_off, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- Ante 1 with no Jokers: a scoring Joker beats a $10 Voucher
+local crafty = J("j_crafty", { t_chips = 80, type = "Flush" }, 4)
+local brush = { config = { center = { key = "v_paint_brush", name = "Paint Brush" } }, ability = { set = "Voucher", name = "Paint Brush" }, cost = 10, facing = "front" }
+setup({ offers = { crafty }, jokers = {}, dollars = 10, ante = 1, boss = "bl_hook" })
+G.GAME.blind_on_deck = "Big"
+G.shop_vouchers.cards = { brush }
+r = Shop.analyze(Engine, "SHOP", Pack)
+check("Ante 1, no Jokers: buys a Joker over Paint Brush", r and r.buy_card == crafty, r and (r.action .. " | " .. tostring(r.headline)))
+
+-- slot_fill (opt-in): two or more empty Joker slots and spare cash: reroll for Jokers instead of banking interest
+setup({ offers = { J("j_credit_card", { extra = 20 }, 1) }, jokers = { J("j_joker", { mult = 4 }, 2), J("j_jolly", { t_mult = 8, type = "Pair" }, 3) }, dollars = 22, ante = 2,
+    config = { slot_fill = true } })
+r = Shop.analyze(Engine, "SHOP", nil)
+check("3 empty slots at ante 2 with $22: rerolls", r and r.action == "REROLL", r and (r.action .. " | " .. tostring(r.headline)))
+
+-- swap_by_removal (opt-in): with slots full, an xMult offer replaces the Joker that adds nothing to
+-- the score (an econ Joker), not one of the scoring Jokers
+local dg = J("j_delayed_grat", { extra = 2 }, 4)
+local photo = J("j_photograph", { extra = 2 }, 5)
+setup({ offers = { photo }, jokers = { J("j_smiley", { extra = 5 }, 4), J("j_scary_face", { extra = 30 }, 4), J("j_pareidolia", {}, 5),
+    J("j_cavendish", { extra = { odds = 1000, Xmult = 3 } }, 4), dg }, dollars = 30, ante = 5, config = { swap_by_removal = true } })
+r = Shop.analyze(Engine, "SHOP", nil)
+check("full slots: sells the econ Joker to make room for Photograph", r and r.action == "SWAP" and r.sell_card == dg and r.buy_card == photo,
+    r and (r.action .. " sell " .. key_of(r.sell_card) .. " | " .. tostring(r.headline)))
+if os.getenv("SHOP_DEBUG") then for _, l in ipairs(r.considered or {}) do print("   ", l) end end
 
 os.exit(fails == 0 and 0 or 1)

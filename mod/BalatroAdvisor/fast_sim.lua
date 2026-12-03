@@ -290,6 +290,17 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, bl
         end
     end
     local card_sharp_blocked = (blind_name == "The Needle" or blind_name == "The Eye")
+    -- future_ev (opt-in): expected values for Card Sharp, Acrobat and Loyalty Card and a mid-round deck
+    -- count for Blue Joker in shop / forward estimates. Better on the tuning seeds, 4 points worse on
+    -- fresh ones (the advisor started buying Acrobat and Loyalty Card far more often), so off by default.
+    local adv_cfg = BALATRO_ADVISOR and BALATRO_ADVISOR.config
+    local future_ev = is_future_sim and adv_cfg ~= nil and adv_cfg.future_ev == true
+    if future_ev then
+        -- Shop / Blind Select: every card is back in the deck. During a round the deck holds the cards
+        -- not yet drawn, on average about a hand and a half fewer (Blue Joker counts these).
+        local hsz = (G and G.hand and G.hand.config and G.hand.config.card_limit) or 8
+        deck_remaining = math.max(0, deck_remaining - hsz - 7)
+    end
 
     return {
         jokers = compiled_jokers,
@@ -307,6 +318,9 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, bl
         blind = blind,
         blind_name = blind_name,
         card_sharp_blocked = card_sharp_blocked,
+        -- shop / forward estimates score a hand with no round history: Card Sharp's x3 then applies
+        -- to the hands after the first of a type, roughly half of them over a round
+        card_sharp_future = future_ev,
         is_plasma = is_plasma,
         dollars = (G and G.GAME and tonumber(G.GAME.dollars)) or 0,
         hands_left = eff_hands_left,
@@ -983,10 +997,18 @@ function FastSim.eval(played, held, env, unknown_held)
                 elseif k == "j_tribe" then if parts.flush then mul_m = 2 end
                 elseif k == "j_flower_pot" then if all_four_suits then mul_m = 3 end
                 elseif k == "j_seeing_double" then if has_club and has_non_club then mul_m = 2 end
-                elseif k == "j_acrobat" then if env.hands_left <= 1 then mul_m = 3 end
+                elseif k == "j_acrobat" then
+                    if env.card_sharp_future then
+                        -- forward estimate: x3 on the final hand of each round, about one hand in three
+                        mul_m = 1.6
+                    elseif env.hands_left <= 1 then
+                        mul_m = 3
+                    end
                 elseif k == "j_card_sharp" then
                     if not env.card_sharp_blocked and G and G.GAME and G.GAME.hands and G.GAME.hands[hand_name] and (G.GAME.hands[hand_name].played_this_round or 0) >= 1 then
                         mul_m = 3
+                    elseif not env.card_sharp_blocked and env.card_sharp_future then
+                        mul_m = 2
                     end
                 elseif k == "j_drivers_license" then if env.enhanced_tally >= 16 then mul_m = 3 end
                 elseif k == "j_baseball" then
@@ -1023,7 +1045,12 @@ function FastSim.eval(played, held, env, unknown_held)
                     -- Canio keeps its multiplier in ability.caino_xmult, not ability.x_mult
                     mul_m = math.max(1, eff_j.caino_xmult)
                 elseif k == "j_loyalty_card" then
-                    if eff_j.loyalty_active then mul_m = eff_j.ex_xmult or 4 end
+                    if env.card_sharp_future then
+                        -- forward estimate: x4 every sixth hand, whatever the counter says right now
+                        mul_m = 1 + ((eff_j.ex_xmult or 4) - 1) / 6
+                    elseif eff_j.loyalty_active then
+                        mul_m = eff_j.ex_xmult or 4
+                    end
                 else
                     -- Generic fallback for modded / remaining vanilla Jokers using ability.chips / mult / x_mult
                     if eff_j.chips > 0 then add_c = eff_j.chips end

@@ -223,6 +223,22 @@ local function finish_run(outcome)
     r.chips = G.GAME and G.GAME.chips or 0
     r.jokers = jokers_str()
     r.deck_size = G.playing_cards and #G.playing_cards or 0
+    -- hand levels and how often each hand was played (only hands that were levelled or played)
+    r.hand_levels = {}
+    for name, h in pairs((G.GAME and G.GAME.hands) or {}) do
+        if (h.level or 1) > 1 or (h.played or 0) > 0 then
+            r.hand_levels[name] = { l = h.level or 1, p = h.played or 0 }
+        end
+    end
+    local enh = {}
+    for _, c in ipairs(G.playing_cards or {}) do
+        local e = c.ability and c.ability.effect
+        if e and e ~= "Base" and e ~= "" then enh[e] = (enh[e] or 0) + 1 end
+        if c.seal then enh[c.seal .. " Seal"] = (enh[c.seal .. " Seal"] or 0) + 1 end
+        if c.edition then enh.edition = (enh.edition or 0) + 1 end
+    end
+    r.deck_mods = enh
+    r.held = keys_of(G.consumeables)
     r.seconds = love.timer.getTime() - r.t0
     r.t0 = nil
     r.last_round_noted = nil
@@ -428,10 +444,16 @@ local function play_cards(cards, res, kind)
     return true
 end
 
-local function discard_cards(cards)
+local function discard_cards(cards, why)
     highlight(cards)
     if #G.hand.highlighted == 0 or (G.GAME.current_round.discards_left or 0) <= 0 then return false end
     if H.run then H.run.discards = H.run.discards + 1 end
+    if CFG.trace and H.run then
+        emit({ type = "discard", seed = H.seed, round = G.GAME.round, blind = G.GAME.blind and G.GAME.blind.name,
+            hand = cards_str(G.hand.cards), discards = cards_str(cards), why = why,
+            hands_left = G.GAME.current_round.hands_left, discards_left = G.GAME.current_round.discards_left,
+            chips = G.GAME.chips, need = G.GAME.blind and G.GAME.blind.chips })
+    end
     G.FUNCS.discard_cards_from_highlighted()
     return true
 end
@@ -493,7 +515,7 @@ local function act_hand()
 
     -- 3. Play / discard
     local action = res.action
-    if action == "DISCARD" and res.best_discard and discard_cards(res.best_discard.discards) then return true end
+    if action == "DISCARD" and res.best_discard and discard_cards(res.best_discard.discards, res.reason) then return true end
     if action == "FARM_DISCARD" and res.farm_rec and discard_cards(res.farm_rec.cards) then return true end
     if action == "FARM_PLAY" and res.farm_rec then return play_cards(res.farm_rec.cards, res, "FARM_PLAY") end
     if action == "DIG_PLAY" and res.best_dig then return play_cards(res.best_dig.cards, res, "DIG_PLAY") end
@@ -511,6 +533,15 @@ end
 local function act_blind_select()
     local res = analyze("BLIND_SELECT")
     local on_deck = G.GAME.blind_on_deck
+    if CFG.trace and H.run and res then
+        local k = "bs_traced_" .. tostring(G.GAME.round) .. tostring(on_deck)
+        if not H.visit[k] then
+            H.visit[k] = true
+            emit({ type = "blind", seed = H.seed, round = G.GAME.round, ante = G.GAME.round_resets.ante, on_deck = on_deck,
+                action = res.action, headline = res.headline, subline = res.subline, boss_p = res.boss_clear_p, dollars = G.GAME.dollars,
+                jokers = keys_of(G.jokers) })
+        end
+    end
     local opt = G.blind_select_opts and G.blind_select_opts[string.lower(on_deck or "")]
     if not opt then return false end
     if res and res.joker_opt and not H.visit["bs_sorted_" .. tostring(G.GAME.round) .. on_deck] then

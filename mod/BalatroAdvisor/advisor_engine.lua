@@ -29,6 +29,14 @@ function Engine.reseed()
     end
     rng_state = (h % 2147483646) + 1
 end
+-- Seed the advisor's random stream from an explicit key (e.g. one shop visit), so that every
+-- analysis made with that key draws the same sample hands
+function Engine.reseed_key(key)
+    local h = 7
+    local s = tostring(key)
+    for i = 1, #s do h = (h * 31 + s:byte(i)) % 2147483629 end
+    rng_state = (h % 2147483646) + 1
+end
 -- Same call shapes as Engine.random(n) and Engine.random(a, b)
 function Engine.random(a, b)
     rng_state = (rng_state * 48271) % 2147483647
@@ -1130,7 +1138,8 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
         end
         -- 7d. 1 face-down card + 4 visible same-suit cards (huge on The Mark for Checkered/Flush + Photochad!)
         local f_need = (jinfo and jinfo.has_four_fingers) and 3 or 4
-        if max_select >= f_need + 1 and #face_downs >= 1 then
+        local extra_fd = Config.fd_extra_cands ~= false
+        if extra_fd and max_select >= f_need + 1 and #face_downs >= 1 then
             for _, s in ipairs(SUITS) do
                 if #by_suit[s] >= f_need then
                     local mix = { face_downs[1] }
@@ -1141,7 +1150,7 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
             end
         end
         -- 7e. Single face-down card High Card (triggers Photochad / Smiley on The Mark even with 1 face-down!)
-        if #face_downs >= 1 then
+        if #face_downs >= 1 and (extra_fd or #visible == 0) then
             add_cand({ face_downs[1] })
         end
     end
@@ -2364,6 +2373,11 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
     local pool_n = #pool
 
     local env_cache = FastSim.make_env(jokers_order, math.max(0, discards_left - 1), neutral, opts.blind)
+    -- A hand reached by discarding has one discard fewer left (Banner, Mystic Summit care)
+    local env_after = env_cache
+    if Config.banner_after == true and jinfo and (jinfo.by_key["j_banner"] or jinfo.by_key["j_mystic_summit"]) and discards_left >= 1 then
+        env_after = FastSim.make_env(jokers_order, math.max(0, discards_left - 2), neutral, opts.blind)
+    end
     local card_cache = {}
     local base, improved = {}, {}
 
@@ -2398,7 +2412,7 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
                 for j = 1, draw do
                     new_hand[#new_hand + 1] = pool[hand_size + j] -- already shuffled above
                 end
-                local r1 = Engine.find_best_play(new_hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_cache, card_cache)
+                local r1 = Engine.find_best_play(new_hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_after, card_cache)
                 if r1 and r1.ev > s1 then s1 = r1.ev end
             end
         end
@@ -2853,7 +2867,11 @@ function Engine.evaluate_discards(hand_cards, best_play, jokers_order, jinfo, ne
         local clear_p = outlook and (total_clear / SAMPLES) or nil
         local clear_p2 = outlook and (total_clear2 / SAMPLES) or nil
         local rank_metric
-        if is_fatal_hand then
+        if is_fatal_hand and Config.fatal_rank_v2 == true then
+            -- win_rate already follows up with a second discard, so it is the chance of winning with the
+            -- discards left; compounding it again (multi_win_rate) saturates every option near 100%
+            rank_metric = win_rate * 1e15 + upside_win_rate * 1e12 + max_seen * 10 + avg_ev
+        elseif is_fatal_hand then
             rank_metric = multi_win_rate * 1e15 + win_rate * 1e13 + upside_win_rate * 1e11 + max_seen * 10 + avg_ev
         elseif clear_p2 then
             -- Use 2-step rollout clear_p2 to rank discard candidates against each other (in 4% steps),

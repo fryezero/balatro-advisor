@@ -13,7 +13,7 @@ main() {
     ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     RUNS=10; PARALLEL=""; NICE=10; LABEL="run"; DECK="Red Deck"; STAKE=1; PREFIX="ADV"; START=1
     ADVISOR="$ROOT/mod/BalatroAdvisor"; HMOD="$ROOT/harness/mod/BalatroAdvisorHarness"; OUT_DIR="$ROOT/harness/results"; TRACE=false; DRAW=0; TIMEOUT=7200
-    SPEED=64; STEPS=2; PUMPS=5; MINIMIZE=true; OVERRIDES=""; JIT=false; HUD=false; KEYS=false
+    SPEED=64; STEPS=2; PUMPS=5; MINIMIZE=true; OVERRIDES=""; JIT=false; HUD=false; KEYS=false; SEED_LIST=""
     SANDBOX_ROOT="${HARNESS_SANDBOX:-${TMPDIR:-/tmp}/balatro-advisor-harness}"
     REAL_SAVE="$HOME/Library/Application Support/Balatro"
     GAME_DIR="${BALATRO_DIR:-$HOME/Library/Application Support/Steam/steamapps/common/Balatro}"
@@ -28,6 +28,7 @@ main() {
             --stake) STAKE="$2"; shift 2 ;;
             --seed-prefix) PREFIX="$2"; shift 2 ;;
             --start) START="$2"; shift 2 ;;
+            --seeds) SEED_LIST="$2"; shift 2 ;;   # explicit comma-separated seeds, e.g. ADV1053,ADV1097
             --advisor) ADVISOR="$2"; shift 2 ;;
         --harness-mod) HMOD="$2"; shift 2 ;;   # frozen copy of the autopilot, to keep a series comparable
             --out-dir) OUT_DIR="$2"; shift 2 ;;
@@ -73,8 +74,14 @@ main() {
     # One shared seed queue: each instance claims the next unplayed seed
     mkdir -p "$RUN_DIR/queue"
     seeds=""
-    for ((i = START; i < START + RUNS; i++)); do
-        s="$(printf '%s%04d' "$PREFIX" "$i")"
+    if [[ -n "$SEED_LIST" ]]; then
+        IFS=',' read -r -a seed_arr <<< "$SEED_LIST"
+        RUNS=${#seed_arr[@]}
+    else
+        seed_arr=()
+        for ((i = START; i < START + RUNS; i++)); do seed_arr+=("$(printf '%s%04d' "$PREFIX" "$i")"); done
+    fi
+    for s in "${seed_arr[@]}"; do
         seeds+="\"$s\","
         : > "$RUN_DIR/queue/$s"
     done
