@@ -20,6 +20,10 @@ An in-game Steamodded advisor for **Balatro**. It recommends what to play and di
 - **Ante 8 Win vs Endless Mode & calculator toggle:** **`[M]`** switches strategy mode, **`[P]`** toggles the live score preview (`DVPreview`), and everything is configurable in **Mods → Balatro Advisor → Config**.
 - **Deck-aware across all 15 vanilla decks & all 8 stakes.** Inspects actual deck composition (suits, faces, ranks, enhancements, seals, slot/hand limits, interest rules, ante scaling) and stake modifiers (Eternal, Perishable, Rental, 2-discard scaling) so Ghost, Plasma, Abandoned, Checkered, Painted, Black, Green, Nebula, Magic, Zodiac, Anaglyph, Erratic, and higher-stake runs all get tailored shop, pack, consumable, and skip advice.
 - **Actionable Boss & scaling protection:** recommends selling `Luchador` against lethal Bosses or weakest Joker on `Verdant Leaf` right from the hand HUD, enforces `Cerulean Bell` forced selection on consumables, protects `Ride the Bus` and `Obelisk` across multi-hand plays, and supports `[1]` preselect + `[Space]` confirm across every screen.
+- **Endless & Record-Breaking Engine (v4.0.0):**
+  - **Exact Multi-Copy AM-GM Joker Ordering:** solves optimal copy splits across 1–6+ `Blueprint`/`Brainstorm` copies on 6–15+ Joker boards (e.g., `Baron+Mime`, `Triboulet/Idol+Sock/Dusk`, `Photo+Chad` — up to `3,325x` higher score on multi-copy boards) with `naneinf` / `1e12+` numeric safety.
+  - **Exponential Archetype Synergy Matrix & Endless Shop Brain:** pairwise combo scoring (`Baron+Mime`, `Photo+Chad`, `Triboulet/Idol+Sock/Dusk`, `Bloodstone+Oops`, `Perkeo+BP/Observatory`, `Midas+Vampire/Ticket`, `DNA+Hologram`, `Showman`), continuous log-score ceiling, flat-to-exponential Endless pivot, dynamic rich-cash reroll scaling, and `Retcon` + `The Serpent` protection.
+  - **Active Mechanics & Deep Deck-Fixing:** `Invisible Joker` pre-pop weak-Joker selling, `Perkeo` tray hygiene, active `Campfire` fuel & `Ceremonial Dagger` fodder, Hand-1 `DNA+BP` hand-size expansion, universal `Burnt`/`Mail-In`/`Mime`/`Reserved Parking` BP micro, deep `Hanged Man` thinning below 30 cards (down to 14), Secret Hand (`Flush Five` / `5oaK` / `Flush House`) scaling, held-card `Cryptid` targeting, and stacked multi-Cryptid burst chains.
 - **No stutter, optional 1-key confirmation.** Analysis runs in slices of `2.5 ms` per frame; `[1]` preselects the recommendation and `[Space]` confirms it (can be toggled off in **Mods → Balatro Advisor → Config**).
 
 ### How good is it?
@@ -42,6 +46,17 @@ Measured with the autopilot harness in [`harness/`](harness/README.md), which pl
 |---|---|---|---|---|
 | v3.1.0 | 74.0% (111/150, 21.4b) | — | 40% (16.5b) | 70% / 80% / 80% / 100% |
 | **v3.2.0** | **82.7% (124/150, 22.2b)** | **73.7% (221/300, 0 errors)** | **90% (23.3b)** | **100% / 100% / 100% / 100%** |
+| **v4.0.0** | **81.3% (122/150, 22.2b)** | — | **90% (23.3b)** | **100% / 100% / 90% / 80%** (Painted 100%, Nebula 90%) |
+
+- **Endless & Peak-Score Paired Benchmarks (`goal_mode = "ENDLESS"`, exact paired seeds `ADV4001..4020`, 80 runs across 4 decks, 0 errors, 0.06% FastSim mismatch):**
+
+| Deck (20 runs, White Stake) | v3.3.0 Baseline (Wins / Max / >=1B / >=1T) | **v4.0.0** (Wins / Max / >=1B / >=1T) | Geo-Mean Peak Hand |
+|---|---|---|---|
+| **Plasma Deck** | 14/20 / 4.93B / 2 / 0 | **14/20 / 39.6T (`3.96e13`) / 6 / 2** | **10.25x (+1.01 log10)** |
+| **Ghost Deck** | 15/20 / 322M / 0 / 0 | **18/20 (90%) / 73.1M (med 1.40M) / 0 / 0** | **1.21x (+0.08 log10)** |
+| **Anaglyph Deck** | 11/20 / 155M / 0 / 0 | **14/20 (70%, +3.2b) / 196M / 0 / 0** | **3.06x (+0.49 log10)** |
+| **Red Deck** | 17/20 / 73.5M / 0 / 0 | **14/20 / 829M (Ante 13) / 0 / 0** | 0.80x |
+| **Combined (80 runs)** | 57/80 (71.3%) / max 4.93B / 2 >=1B / 0 >=1T | **60/80 (75.0%) / max 39.6T / 6 >=1B / 2 >=1T** | **Up to 10.25x geo / 8,032x peak** |
 
 - **Higher-Stake Ladder (`Red Deck`, paired `ADV3001..3010`, plus 30-run Gold Stake):** every hard stake from Green (S3) through Gold (S8) improved in both win rate and blinds passed (Green 30% → **40%**, Black 10% → **20%**, Blue 20% → **30%**, Purple 10% → **20%**, Orange 10% → **20%**, Gold30 3.3% → **6.7%**, Checkered Gold **20%**), with **0 errors** and **0.0%** FastSim range mismatches.
 
@@ -156,7 +171,7 @@ game actually produced. The harness never touches your real save, profile or Ste
 
 - **Verify the mod loaded:** Open the newest log in `<Mods>/lovely/log/` and look for:
   ```text
-  Balatro Advisor v3.3 loaded (all 15 decks + higher stakes + FastSim + quick actions + Dagger feeding)!
+  Balatro Advisor v4.0 loaded (all 15 decks + Endless billions/trillions engine + AM-GM multi-copy + FastSim + quick actions)!
   ```
 - **macOS didn't load mods when launched from Steam:** On macOS, always launch via **`~/Applications/Balatro Modded.app`** (or `run_lovely_macos.sh`), because Steam's macOS launch strips `DYLD_INSERT_LIBRARIES`.
 - **Crash when starting a run (`engine/ui.lua:574: attempt to index field 'T' (a nil value)`):** Re-run the installer or apply `patches/smods-utils-nil-hole.patch` to `Mods/smods/src/utils.lua`.

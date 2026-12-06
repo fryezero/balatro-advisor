@@ -24,6 +24,8 @@ CFG.settle = CFG.settle or 2         -- quiet ticks required before acting
 CFG.stuck_seconds = CFG.stuck_seconds or 25
 CFG.draw_every = CFG.draw_every or 0 -- 0 = never draw
 CFG.win_ante = CFG.win_ante or 8
+CFG.endless = CFG.endless or false
+CFG.max_ante = CFG.max_ante or (CFG.endless and 16 or 8)
 
 local H = {
     run_idx = 0,
@@ -201,7 +203,8 @@ local function begin_run_record()
     H.run = {
         type = "run", label = CFG.label, seed = H.seed, deck = CFG.deck, stake = CFG.stake,
         hands = 0, discards = 0, adv_mismatch = 0, fast_mismatch = 0, shop_buys = 0, rerolls = 0, skips = 0,
-        consumables_used = 0, t0 = love.timer.getTime(), blinds = {}, timeline = {}, rounds = {},
+        consumables_used = 0, best_hand = 0, best_hand_ante = 0, best_hand_name = "",
+        t0 = love.timer.getTime(), blinds = {}, timeline = {}, rounds = {},
         bought = {}, tags = {}, picked = {},
     }
 end
@@ -210,17 +213,27 @@ local function finish_run(outcome)
     local r = H.run
     if not r then return start_next_run() end
     r.outcome = outcome
-    r.won = (outcome == "win")
+    r.won = (outcome == "win" or outcome == "endless_cap" or r.won_ante8 == true or (G.GAME and G.GAME.won == true))
     r.ante = G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante or 0
     r.round = G.GAME and G.GAME.round or 0
     r.dollars = G.GAME and G.GAME.dollars or 0
     r.blind = G.GAME and G.GAME.blind and G.GAME.blind.name or ""
-    -- Blinds cleared or skipped before the run ended (24 = beat the ante-8 boss)
+    -- Blinds cleared or skipped before the run ended (24 = beat the ante-8 boss; uncapped in endless)
     local pos = ({ Small = 0, Big = 1, Boss = 2 })[G.GAME and G.GAME.blind_on_deck or "Small"] or 0
     r.blind_type = G.GAME and G.GAME.blind_on_deck or ""
-    r.progress = r.won and (CFG.win_ante * 3) or math.min(CFG.win_ante * 3, (math.max(1, r.ante) - 1) * 3 + pos)
+    if CFG.endless then
+        r.progress = (outcome == "endless_cap") and (CFG.max_ante * 3) or ((math.max(1, r.ante) - 1) * 3 + pos)
+    else
+        r.progress = r.won and (CFG.win_ante * 3) or math.min(CFG.win_ante * 3, (math.max(1, r.ante) - 1) * 3 + pos)
+    end
+    local gs_hand = G.GAME and G.GAME.round_scores and G.GAME.round_scores.hand and G.GAME.round_scores.hand.amt
+    if type(gs_hand) == "table" and to_number then gs_hand = to_number(gs_hand) end
+    gs_hand = tonumber(gs_hand) or 0
+    if gs_hand > (r.best_hand or 0) then r.best_hand = gs_hand end
     r.blind_chips = G.GAME and G.GAME.blind and G.GAME.blind.chips or 0
+    if type(r.blind_chips) == "table" and to_number then r.blind_chips = to_number(r.blind_chips) end
     r.chips = G.GAME and G.GAME.chips or 0
+    if type(r.chips) == "table" and to_number then r.chips = to_number(r.chips) end
     r.jokers = jokers_str()
     r.deck_size = G.playing_cards and #G.playing_cards or 0
     -- hand levels and how often each hand was played (only hands that were levelled or played)
@@ -377,8 +390,13 @@ local function settle_pending_hand()
     if type(actual) == "table" and to_number then actual = to_number(actual) end
     actual = tonumber(actual)
     if not actual then return end
-    actual = math.floor(actual)
+    actual = (actual < 1e15) and math.floor(actual) or actual
     H.totals.hands = H.totals.hands + 1
+    if H.run and actual > (H.run.best_hand or 0) then
+        H.run.best_hand = actual
+        H.run.best_hand_ante = p.ante or (G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante) or 0
+        H.run.best_hand_name = p.hand_name or ""
+    end
     local tol = function(x) return math.max(1, math.abs(x) * 1e-9) end
     local adv_bad = actual < p.pred_min - tol(p.pred_min) or actual > p.pred_max + tol(p.pred_max)
     local fast_bad = p.fast_min and (actual < p.fast_min - tol(p.fast_min) or actual > p.fast_max + tol(p.fast_max))
@@ -562,10 +580,15 @@ local function act_blind_select()
             return true
         end
     end
-    if res and res.action == "REROLL_BOSS" and not H.visit["boss_rerolled_" .. tostring(G.GAME.round)] then
-        H.visit["boss_rerolled_" .. tostring(G.GAME.round)] = true
-        local ok = pcall(G.FUNCS.reroll_boss)
-        if ok then return true end
+    if res and res.action == "REROLL_BOSS" then
+        local rk = "boss_rerolls_" .. tostring(G.GAME.round)
+        local used = H.visit[rk] or 0
+        local max_rerolls = (G.GAME.used_vouchers and G.GAME.used_vouchers["v_retcon"]) and 6 or 1
+        if used < max_rerolls then
+            H.visit[rk] = used + 1
+            local ok = pcall(G.FUNCS.reroll_boss)
+            if ok then return true end
+        end
     end
     local btn = opt:get_UIE_by_ID("select_blind_button")
     if not btn then return false end
@@ -602,7 +625,8 @@ local function act_shop()
         H.visit.sell_tried = {}
     end
     H.visit.shop_actions = H.visit.shop_actions + 1
-    if H.visit.shop_actions > 40 then
+    local max_shop_acts = CFG.endless and 120 or 50
+    if H.visit.shop_actions > max_shop_acts then
         note_error("shop_action_limit", "")
         return leave_shop()
     end
@@ -630,7 +654,9 @@ local function act_shop()
     local action = res.action
     if action == "SELL" or action == "SWAP" then
         local sc = res.sell_card
-        if sc and in_area(sc, G.jokers) and not H.visit.sell_tried[sc] then
+        local sc_area = (sc and in_area(sc, G.jokers) and G.jokers)
+            or (sc and in_area(sc, G.consumeables) and G.consumeables)
+        if sc and sc_area and not H.visit.sell_tried[sc] then
             H.visit.sell_tried[sc] = true
             local ok, can = pcall(function() return sc:can_sell_card() end)
             if not (ok and can) then
@@ -639,7 +665,7 @@ local function act_shop()
                     .. " play=" .. tostring(G.play and #G.play.cards) .. " area=" .. tostring(sc.area and sc.area.config.type))
             end
             if ok and can then
-                wait_until_gone(sc, G.jokers)
+                wait_until_gone(sc, sc_area)
                 G.FUNCS.sell_card(fake_button(sc))
                 return true
             end
@@ -915,8 +941,20 @@ local function tick()
     if G.STAGE ~= G.STAGES.RUN or not G.GAME then return end
 
     if G.GAME.won then
-        settle_pending_hand()
-        return finish_run("win")
+        if not CFG.endless then
+            settle_pending_hand()
+            return finish_run("win")
+        end
+        if H.run then H.run.won_ante8 = true end
+        if G.OVERLAY_MENU and G.FUNCS and G.FUNCS.exit_overlay_menu then
+            pcall(G.FUNCS.exit_overlay_menu)
+            return
+        end
+        if G.GAME.round_resets and (G.GAME.round_resets.ante or 1) > CFG.max_ante then
+            settle_pending_hand()
+            note_round_end()
+            return finish_run("endless_cap")
+        end
     end
     if G.STATE == G.STATES.GAME_OVER then
         settle_pending_hand()

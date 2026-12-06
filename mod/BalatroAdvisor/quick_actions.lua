@@ -179,8 +179,9 @@ end
 local function shop_options(res, mode)
     local a = res.action
     local k1 = {}
-    local sell = res.sell_card and in_area(res.sell_card, G.jokers)
-        and { kind = "sell", src = "sell", card = res.sell_card, label = "Sell " .. card_name(res.sell_card) } or nil
+    local sell_area = res.sell_card and ((in_area(res.sell_card, G.jokers) and G.jokers) or (in_area(res.sell_card, G.consumeables) and G.consumeables)) or nil
+    local sell = sell_area
+        and { kind = "sell", src = "sell", card = res.sell_card, area = sell_area, label = "Sell " .. card_name(res.sell_card) } or nil
     local buy = nil
     local primary = nil
 
@@ -316,7 +317,7 @@ local function prep(step)
         end
         D.focus(step.card, step.area)
     elseif k == "sell" then
-        D.focus(step.card, G.jokers)
+        D.focus(step.card, step.area or G.jokers)
     elseif k == "buy" or k == "pick" then
         D.focus(step.card, step.area)
     end
@@ -342,7 +343,7 @@ local function allowed(step)
     elseif k == "use" then
         return in_area(step.card, step.area) and can(step.card, "can_use_consumeable")
     elseif k == "sell" then
-        return in_area(step.card, G.jokers) and can(step.card, "can_sell_card")
+        return in_area(step.card, step.area or G.jokers) and can(step.card, "can_sell_card")
     elseif k == "buy" then
         if not in_area(step.card, step.area) or not affordable(step.card) then return false end
         return step.area ~= G.shop_jokers or shop_buy_id(step.card) ~= nil

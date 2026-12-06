@@ -467,10 +467,20 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     -- actually fire against lethal Walls, Flints, Needles, Eyes, Manacles, etc.
     -- Only reroll when odds are genuinely risky (<55% for DC, <65% for Retcon) so we don't reroll a
     -- 70%-clear Boss into something worse (like The Wall or The Plant)!
-    local reroll_p_thresh = (G.GAME.used_vouchers and G.GAME.used_vouchers["v_retcon"]) and 0.65 or 0.55
+    -- In Endless Mode (Ante 9+) with Retcon & Baron/Mime: NEVER reroll away from The Serpent
+    -- (discard 1 -> draw 3 = 14+ Steel Kings in hand!), and reroll aggressively out of hard bosses!
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
+    local has_retcon = G.GAME.used_vouchers and G.GAME.used_vouchers["v_retcon"]
+    local serpent_exploit = is_endless and boss_key == "bl_serpent" and (prof.jinfo.has_baron or prof.jinfo.has_mime)
+    local reroll_p_thresh = (has_retcon and is_endless and ante >= 9 and dollars >= 30) and 0.80
+        or (has_retcon and 0.65 or 0.55)
     if boss_clear_p ~= nil and not has_chicot then
         local pct = math.floor(boss_clear_p * 100 + 0.5)
-        if boss_clear_p < reroll_p_thresh then
+        if serpent_exploit then
+            boss_threat = "LOW"
+            boss_note = string.format("THE SERPENT + Baron/Mime! Discard 1 -> draw 3 for mega hand! (~%d%% base)", pct)
+        elseif boss_clear_p < reroll_p_thresh then
             boss_threat = "DANGER"
             boss_note = string.format("~%d%% to clear %s (%s)", pct, boss_name, boss_note)
         elseif boss_threat == "LOW" then
@@ -479,7 +489,6 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     end
 
     -- Blind-Enter Blueprint/Brainstorm Micro: copy Burglar (+6 Hands!), Certificate, Marble, or Riff-Raff!
-    local cfg = Engine.get_config and Engine.get_config() or {}
     local joker_opt = nil
     if cfg.bp_micro ~= false and (prof.jinfo.has_blueprint or prof.jinfo.has_brainstorm) then
         local current_jokers = (G.jokers and G.jokers.cards) or {}
@@ -665,9 +674,14 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         play_value = play_value - perishable_n * 4
     end
 
-    -- Endless mode values Negative / Voucher / Double / Ethereal / Charm higher!
-    if cfg.goal_mode == "ENDLESS" and (tag_key == "tag_negative" or tag_key == "tag_voucher" or tag_key == "tag_double" or tag_key == "tag_ethereal") then
-        tag_val = tag_val + 14
+    -- Endless mode values Negative / Voucher / Double / Ethereal higher — ONCE stabilized (Ante 4+ and safe
+    -- for the Boss, or cashing stacked Double Tags on Negative Tag!), so we never throw Ante 1-3 survival!
+    if is_endless and (tag_key == "tag_negative" or tag_key == "tag_voucher" or tag_key == "tag_double" or tag_key == "tag_ethereal") then
+        local safe_endless_skip = (ante >= 4 and (not boss_clear_p or boss_clear_p >= 0.78))
+            or (tag_key == "tag_negative" and double_tags >= 2)
+        if safe_endless_skip then
+            tag_val = tag_val + ((tag_key == "tag_negative" or tag_key == "tag_voucher") and 16 or 12)
+        end
     end
 
     -- skip_bias: tuning knob, positive values make skipping rarer

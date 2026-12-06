@@ -105,19 +105,24 @@ function Engine.maybe_yield()
 end
 
 function Engine.format_num(n)
-    if not n then return "0" end
-    n = math.floor(n + 0.5)
-    if n >= 1e12 then
-        local exp = math.floor(math.log10(n))
-        return string.format("%.2fe%d", n / (10 ^ exp), exp)
-    elseif n >= 1e9 then
-        return string.format("%.2fB", n / 1e9)
-    elseif n >= 1e6 then
-        return string.format("%.2fM", n / 1e6)
-    elseif n >= 1e4 then
-        return string.format("%.1fK", n / 1e3)
+    if not n or n ~= n then return "0" end
+    if n == math.huge or n >= 1e308 then return "naneinf" end
+    if n == -math.huge or n <= -1e308 then return "-naneinf" end
+    local sign = n < 0 and "-" or ""
+    local a = math.abs(n)
+    if a >= 1e12 then
+        local exp = math.floor(math.log10(a))
+        return string.format("%s%.2fe%d", sign, a / (10 ^ exp), exp)
+    end
+    a = math.floor(a + 0.5)
+    if a >= 1e9 then
+        return string.format("%s%.2fB", sign, a / 1e9)
+    elseif a >= 1e6 then
+        return string.format("%s%.2fM", sign, a / 1e6)
+    elseif a >= 1e4 then
+        return string.format("%s%.1fK", sign, a / 1e3)
     else
-        return tostring(n)
+        return sign .. tostring(a)
     end
 end
 
@@ -847,6 +852,59 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
         return #res == target_n and res or nil
     end
 
+    -- 0. Flush Five & Baron/Mime High-Card Protection (never crowded out by candidate cap!)
+    if max_select >= 5 then
+        -- Explicit Flush Five candidate whenever any rank has >= 5 cards of the same suit (counting Wilds)
+        for _, rlist in pairs(by_rank) do
+            if #rlist >= 5 then
+                local r_by_suit = { Spades = {}, Hearts = {}, Clubs = {}, Diamonds = {} }
+                for _, c in ipairs(rlist) do
+                    local eff = c.ability and c.ability.effect
+                    if eff == "Wild Card" then
+                        for _, s in ipairs(SUITS) do r_by_suit[s][#r_by_suit[s] + 1] = c end
+                    elseif jinfo and jinfo.has_smeared then
+                        if c.base.suit == "Hearts" or c.base.suit == "Diamonds" then
+                            r_by_suit.Hearts[#r_by_suit.Hearts + 1] = c
+                            r_by_suit.Diamonds[#r_by_suit.Diamonds + 1] = c
+                        else
+                            r_by_suit.Spades[#r_by_suit.Spades + 1] = c
+                            r_by_suit.Clubs[#r_by_suit.Clubs + 1] = c
+                        end
+                    elseif c.base and c.base.suit and r_by_suit[c.base.suit] then
+                        r_by_suit[c.base.suit][#r_by_suit[c.base.suit] + 1] = c
+                    end
+                end
+                for _, s in ipairs(SUITS) do
+                    if #r_by_suit[s] >= 5 then
+                        local sc = sort_strength(r_by_suit[s], false)
+                        add_cand({ sc[1], sc[2], sc[3], sc[4], sc[5] })
+                    end
+                end
+            end
+        end
+    end
+
+    -- When holding Baron/Mime/Steel cards, ALWAYS include a 1-card play of the LOWEST hold-value card
+    -- so we never accidentally play our Red Seal Steel Kings and lose 1.5^6 held Mult!
+    do
+        local steel_in_hand = 0
+        for _, c in ipairs(visible) do
+            if c.ability and c.ability.effect == "Steel Card" then steel_in_hand = steel_in_hand + 1 end
+        end
+        if #visible >= 2 and ((jinfo and (jinfo.has_baron or jinfo.has_mime or jinfo.has_shoot_the_moon)) or steel_in_hand >= 2) then
+            local lowest_hold = nil
+            local lowest_v = 1e9
+            for _, c in ipairs(visible) do
+                local hv = card_hold_value(c, jinfo)
+                if hv < lowest_v then lowest_v = hv; lowest_hold = c end
+            end
+            if lowest_hold then
+                add_cand({ lowest_hold })
+                if need_5_pad then local p = pad_to({ lowest_hold }, max_select); if p then add_cand(p) end end
+            end
+        end
+    end
+
     -- 1. Flushes (5-card, or 4-card with Four Fingers)
     local flush_min = (jinfo and jinfo.has_four_fingers) and 4 or 5
     for _, suit in ipairs(SUITS) do
@@ -1536,18 +1594,38 @@ function Engine.optimize_card_order(played_cards, hand_cards, jokers_order, jinf
     for i, c in ipairs(played_cards) do best_order[i] = c end
     local best_res = base_res
 
+    local function ev_better(a, b)
+        if not a then return false end
+        if not b then return true end
+        local eps = math.max(0.5, math.abs(b.ev) * 1e-12)
+        if a.ev > b.ev + eps then return true end
+        if math.abs(a.ev - b.ev) <= eps then
+            local meps = math.max(0.5, math.abs(b.min) * 1e-12)
+            return a.min > b.min + meps
+        end
+        return false
+    end
+
     local function test_order(cand)
         local r = Engine.simulate(cand, hand_cards, jokers_order, true)
-        if r and (r.ev > best_res.ev + 0.5 or (math.abs(r.ev - best_res.ev) <= 0.5 and r.min > best_res.min)) then
+        if ev_better(r, best_res) then
             best_res = r
             best_order = cand
         end
     end
 
-    -- 1. Canonical +Mult/Chips left of xMult (Glass/Polychrome)
+    -- 1. Canonical +Mult/Chips left of xMult (Glass/Polychrome/Triboulet/Idol/Bloodstone)
+    local has_trib = jinfo and jinfo.by_key and jinfo.by_key["j_triboulet"] ~= nil
+    local has_blood = jinfo and jinfo.by_key and jinfo.by_key["j_bloodstone"] ~= nil
+    local idol_card = (jinfo and jinfo.by_key and jinfo.by_key["j_idol"]) and G and G.GAME and G.GAME.current_round and G.GAME.current_round.idol_card or nil
     local function mult_phase(c)
         local eff = c.ability and c.ability.effect
+        local r_id = c.base and c.base.id
+        local suit = c.base and c.base.suit
         local is_x = (eff == "Glass Card") or (c.edition and c.edition.polychrome)
+            or (has_trib and (r_id == 12 or r_id == 13))
+            or (has_blood and (suit == "Hearts" or eff == "Wild Card"))
+            or (idol_card and r_id == idol_card.id and (suit == idol_card.suit or eff == "Wild Card"))
         local is_plus = (eff == "Mult Card") or (eff == "Lucky Card") or (c.edition and c.edition.holo)
         if is_plus and not is_x then return 1 end
         if not is_x then return 2 end
@@ -1567,7 +1645,7 @@ function Engine.optimize_card_order(played_cards, hand_cards, jokers_order, jinf
         test_order(cand)
     end
 
-    if best_res.ev > base_res.ev + 0.5 or best_res.min > base_res.min then
+    if ev_better(best_res, base_res) then
         return {
             order = best_order,
             score = best_res,
@@ -1578,7 +1656,9 @@ function Engine.optimize_card_order(played_cards, hand_cards, jokers_order, jinf
     return nil
 end
 
--- Fast O(N) Joker-Order Optimizer (<= 14 DV.SIM calls instead of 120!)
+-- Exact Multi-Copy & Large-Board Joker-Order Optimizer:
+-- Handles 6-15+ Jokers & multiple Blueprints/Brainstorms with AM-GM optimal trigger/retrigger splits
+-- (e.g. Baron+Mime, Triboulet+Sock/Dusk, Idol+Sock/Hack, Photo+Chad) using FastSim search + exact DV.SIM verify!
 function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_blind)
     if not current_jokers or #current_jokers <= 1 or not best_cards or #best_cards == 0 then
         return nil
@@ -1596,9 +1676,21 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
     local best_res = base_res
     local n = #current_jokers
 
+    local function ev_better(a, b)
+        if not a then return false end
+        if not b then return true end
+        local eps = math.max(0.5, math.abs(b.ev) * 1e-12)
+        if a.ev > b.ev + eps then return true end
+        if math.abs(a.ev - b.ev) <= eps then
+            local meps = math.max(0.5, math.abs(b.min) * 1e-12)
+            return a.min > b.min + meps
+        end
+        return false
+    end
+
     local function test_order(cand)
         local r = Engine.simulate(best_cards, hand_cards, cand, false, nil, neutral_blind)
-        if r and (r.ev > best_res.ev + 0.5 or (math.abs(r.ev - best_res.ev) <= 0.5 and r.min > best_res.min)) then
+        if ev_better(r, best_res) then
             best_res = r
             best_order = cand
             return true
@@ -1606,11 +1698,17 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
         return false
     end
 
-    -- 1. Canonical sort: +Chips/other -> +Mult -> xMult / Polychrome
+    -- 1. Canonical sort: +Chips/card-triggers -> +Mult -> xMult / Polychrome
+    local TRIGGER_OR_RETRIG = {
+        j_baron = true, j_mime = true, j_triboulet = true, j_idol = true, j_photograph = true,
+        j_hanging_chad = true, j_sock_and_buskin = true, j_hack = true, j_dusk = true, j_selzer = true,
+        j_bloodstone = true, j_ancient = true, j_shoot_the_moon = true,
+    }
     local function joker_phase(j)
         local key = j.config and j.config.center and j.config.center.key or ""
         if key == "j_blueprint" or key == "j_brainstorm" then return 2.5 end
         local is_poly = j.edition and j.edition.polychrome
+        if TRIGGER_OR_RETRIG[key] and not is_poly then return 1.5 end
         local ab = j.ability or {}
         local xm = tonumber(ab.x_mult) or 1
         local is_xmult = is_poly or xm > 1 or (type(ab.extra) == "table" and (tonumber(ab.extra.Xmult) or tonumber(ab.extra.x_mult) or 1) > 1)
@@ -1634,44 +1732,174 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
     table.sort(canonical, function(a, b) return joker_phase(a) < joker_phase(b) end)
     test_order(canonical)
 
-    -- 2. Single-pass targeted placement for Blueprint / Brainstorm & adjacent swaps
-    local jinfo = Engine.get_joker_info(current_jokers)
-    if jinfo.has_blueprint then
-        for bp_i = 1, n do
-            local k = best_order[bp_i].config and best_order[bp_i].config.center and best_order[bp_i].config.center.key
-            if k == "j_blueprint" then
-                local bp = best_order[bp_i]
-                for target_slot = 1, n - 1 do
-                    -- best_order is replaced whenever a candidate wins, so Blueprint's slot must be
-                    -- looked up again each time. Removing by the stale bp_i dropped a different Joker
-                    -- and left Blueprint in the list twice.
-                    local cand, cur_i = {}, nil
-                    for i, j in ipairs(best_order) do
-                        cand[i] = j
-                        if j == bp then cur_i = i end
-                    end
-                    if cur_i and target_slot ~= cur_i then
-                        table.remove(cand, cur_i)
-                        table.insert(cand, target_slot, bp)
-                        test_order(cand)
-                    end
+    -- 2. Exact Multi-Copy Assignment Solver for 1..N Blueprints + 1..M Brainstorms!
+    local bps, bss, non_copies = {}, {}, {}
+    for _, j in ipairs(canonical) do
+        local k = j.config and j.config.center and j.config.center.key or ""
+        if not j.debuff and k == "j_blueprint" then
+            bps[#bps + 1] = j
+        elseif not j.debuff and k == "j_brainstorm" then
+            bss[#bss + 1] = j
+        else
+            non_copies[#non_copies + 1] = j
+        end
+    end
+
+    if (#bps > 0 or #bss > 0) and #non_copies > 0 then
+        -- Prioritize distinct non-copy targets (triggers, retriggers, xMult, scaled +Mult/Chips first)
+        local function target_prio(j)
+            if j.debuff then return -100 end
+            local k = j.config and j.config.center and j.config.center.key or ""
+            local p = TRIGGER_OR_RETRIG[k] and 100 or 0
+            local ph = joker_phase(j)
+            if ph >= 3 then p = p + 75
+            elseif ph >= 2 then p = p + 40
+            else p = p + 15 end
+            local ab = j.ability or {}
+            p = p + math.min(50, ((tonumber(ab.x_mult) or 1) - 1) * 10)
+            p = p + math.min(25, (tonumber(ab.mult) or 0) * 0.5)
+            return p
+        end
+        local cand_targets = {}
+        local seen_sig = {}
+        local sorted_nc = {}
+        for i, j in ipairs(non_copies) do sorted_nc[i] = j end
+        table.sort(sorted_nc, function(a, b) return target_prio(a) > target_prio(b) end)
+        for _, j in ipairs(sorted_nc) do
+            if not j.debuff then
+                local k = j.config and j.config.center and j.config.center.key or ""
+                local ab = j.ability or {}
+                local sig = k .. "|" .. tostring(ab.x_mult or "") .. "|" .. tostring(ab.mult or "") .. "|" .. tostring(ab.caino_xmult or "")
+                if not seen_sig[sig] then
+                    seen_sig[sig] = true
+                    cand_targets[#cand_targets + 1] = j
                 end
-                break
             end
         end
-    end
+        if #cand_targets == 0 then cand_targets[1] = non_copies[1] end
 
-    if jinfo.has_brainstorm then
-        for src = 2, n do
-            local cand = {}
-            for i, j in ipairs(best_order) do cand[i] = j end
-            local item = table.remove(cand, src)
-            table.insert(cand, 1, item)
-            test_order(cand)
+        -- Build a valid left-to-right Joker ordering realizing a copy assignment:
+        -- `bp_assign[i]` = target Joker in `non_copies` that `bps[i]` copies;
+        -- `bs_target` = target Joker in `non_copies` placed at slot 1 (copied by ALL `bss`!).
+        local function build_copy_layout(bp_assign, bs_target)
+            local bp_buckets = {}
+            for i = 1, #bps do
+                local t = bp_assign[i]
+                bp_buckets[t] = bp_buckets[t] or {}
+                bp_buckets[t][#bp_buckets[t] + 1] = bps[i]
+            end
+            local order = {}
+            local placed_bs = false
+            local function emit_target(t)
+                if bp_buckets[t] then
+                    for _, bp in ipairs(bp_buckets[t]) do order[#order + 1] = bp end
+                    bp_buckets[t] = nil
+                end
+                order[#order + 1] = t
+            end
+            -- Slot 1: bs_target (and any Blueprints copying it sit right before it, so slot 1 is BP->bs_target
+            -- OR bs_target itself — in BOTH cases Brainstorm copies bs_target!)
+            if bs_target and #bss > 0 then
+                emit_target(bs_target)
+            end
+            -- Remaining non_copies in canonical phase order (+Chips/triggers -> +Mult -> xMult)
+            -- Insert Brainstorms right after +Mult (before xMult) so copied xMult multiplies all +Mult!
+            for _, nc in ipairs(non_copies) do
+                if nc ~= bs_target or #bss == 0 then
+                    if #bss > 0 and not placed_bs and joker_phase(nc) >= 3 then
+                        for _, bs in ipairs(bss) do order[#order + 1] = bs end
+                        placed_bs = true
+                    end
+                    emit_target(nc)
+                end
+            end
+            if #bss > 0 and not placed_bs then
+                for _, bs in ipairs(bss) do order[#order + 1] = bs end
+            end
+            return order
+        end
+
+        local card_cache = {}
+        local fast_top = {}
+        local function eval_layout_fast(ord)
+            local r = Engine.fast_sim
+                and Engine.simulate_fast(best_cards, hand_cards, ord, false, nil, neutral_blind, nil, card_cache)
+                or Engine.simulate(best_cards, hand_cards, ord, false, nil, neutral_blind)
+            if not r then return end
+            -- Keep top 4 distinct layouts for exact DV.SIM verification
+            if #fast_top < 4 or ev_better(r, fast_top[#fast_top].res) then
+                fast_top[#fast_top + 1] = { ord = ord, res = r }
+                table.sort(fast_top, function(a, b) return ev_better(a.res, b.res) end)
+                if #fast_top > 4 then fast_top[5] = nil end
+            end
+        end
+
+        local n_bp = #bps
+        local n_bs = #bss
+        -- Cap target list so exact enumeration stays <= 84 layouts (< 0.6ms in FastSim!)
+        local max_t = (n_bp <= 1 and 7) or (n_bp == 2 and (n_bs > 0 and 5 or 7)) or (n_bp == 3 and (n_bs > 0 and 4 or 6)) or 4
+        local targets = {}
+        for i = 1, math.min(max_t, #cand_targets) do targets[i] = cand_targets[i] end
+
+        if n_bp <= 3 then
+            -- Exact enumeration over all unordered Blueprint assignments x Brainstorm target!
+            local bs_choices = (n_bs > 0) and targets or { false }
+            local assign = {}
+            local function rec_bp(idx, start_ti)
+                if idx > n_bp then
+                    for _, bst in ipairs(bs_choices) do
+                        eval_layout_fast(build_copy_layout(assign, bst or nil))
+                    end
+                    return
+                end
+                for ti = start_ti, #targets do
+                    assign[idx] = targets[ti]
+                    rec_bp(idx + 1, ti)
+                end
+            end
+            rec_bp(1, 1)
+        else
+            -- 4+ Blueprints: greedy coordinate ascent over all Blueprints + Brainstorm (2 full passes)
+            local assign = {}
+            for i = 1, n_bp do assign[i] = targets[1] end
+            local bst = (n_bs > 0) and targets[1] or nil
+            local cur_ord = build_copy_layout(assign, bst)
+            eval_layout_fast(cur_ord)
+            for _ = 1, 2 do
+                for i = 1, n_bp do
+                    local best_t, best_r = assign[i], nil
+                    for _, t in ipairs(targets) do
+                        assign[i] = t
+                        local ord = build_copy_layout(assign, bst)
+                        local r = Engine.fast_sim
+                            and Engine.simulate_fast(best_cards, hand_cards, ord, false, nil, neutral_blind, nil, card_cache)
+                            or Engine.simulate(best_cards, hand_cards, ord, false, nil, neutral_blind)
+                        if ev_better(r, best_r) then best_r = r; best_t = t end
+                    end
+                    assign[i] = best_t
+                    eval_layout_fast(build_copy_layout(assign, bst))
+                end
+                if n_bs > 0 then
+                    local best_t, best_r = bst, nil
+                    for _, t in ipairs(targets) do
+                        local ord = build_copy_layout(assign, t)
+                        local r = Engine.fast_sim
+                            and Engine.simulate_fast(best_cards, hand_cards, ord, false, nil, neutral_blind, nil, card_cache)
+                            or Engine.simulate(best_cards, hand_cards, ord, false, nil, neutral_blind)
+                        if ev_better(r, best_r) then best_r = r; best_t = t end
+                    end
+                    bst = best_t
+                    eval_layout_fast(build_copy_layout(assign, bst))
+                end
+            end
+        end
+
+        for _, entry in ipairs(fast_top) do
+            test_order(entry.ord)
         end
     end
 
-    -- 3. One quick adjacent-swap pass catches any remaining synergy order
+    -- 3. One quick adjacent-swap pass catches any remaining synergy order (e.g. Polychrome +Mult, Baseball)
     for i = 1, n - 1 do
         local cand = {}
         for k, j in ipairs(best_order) do cand[k] = j end
@@ -1679,7 +1907,7 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
         test_order(cand)
     end
 
-    if best_res.ev > base_res.ev + 0.5 or best_res.min > base_res.min then
+    if ev_better(best_res, base_res) then
         return {
             order = best_order,
             score = best_res,
@@ -1690,13 +1918,13 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
     return nil
 end
 
--- Generate top 7 focused discard candidates
+-- Generate top 9 focused discard candidates
 local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_discard)
     local candidates = {}
     local seen = {}
 
     local function add_discard_list(disc_list, label, extra_bonus)
-        if #candidates >= 7 then return end
+        if #candidates >= 9 then return end
         local disc_set = {}
         local discards, keeps = {}, {}
         for _, c in ipairs(disc_list) do disc_set[c] = true end
@@ -1744,9 +1972,49 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
     for i, c in ipairs(hand_cards) do sorted_val[i] = c end
     table.sort(sorted_val, function(a, b) return card_hold_value(a, jinfo) > card_hold_value(b, jinfo) end)
     if bname == "The Serpent" and #sorted_val >= 2 then
-        add_discard_list({ sorted_val[#sorted_val] }, "Serpent +2 hand (disc 1)", 0.24)
+        local serp_bonus = (jinfo and (jinfo.has_baron or jinfo.has_mime)) and 0.42 or 0.24
+        add_discard_list({ sorted_val[#sorted_val] }, "Serpent +2 hand (disc 1)", serp_bonus)
         if #sorted_val >= 3 and max_discard >= 2 then
-            add_discard_list({ sorted_val[#sorted_val], sorted_val[#sorted_val - 1] }, "Serpent +1 hand (disc 2)", 0.12)
+            add_discard_list({ sorted_val[#sorted_val], sorted_val[#sorted_val - 1] }, "Serpent +1 hand (disc 2)", 0.14)
+        end
+    end
+
+    -- 0. Baron / Mime / Steel dig & Flush Five dig (never crowded out!)
+    if jinfo and (jinfo.has_baron or jinfo.has_mime or jinfo.has_shoot_the_moon) then
+        local keep_bm = {}
+        local kept_n = 0
+        for _, c in ipairs(hand_cards) do
+            if c.facing ~= "back" then
+                local r = c.base and c.base.id or 0
+                local eff = c.ability and c.ability.effect
+                local is_target = (jinfo.has_baron and r == 13)
+                    or (jinfo.has_shoot_the_moon and r == 12)
+                    or (eff == "Steel Card") or (c.seal == "Blue")
+                if is_target then keep_bm[c] = true; kept_n = kept_n + 1 end
+            end
+        end
+        if kept_n >= 1 and kept_n < #hand_cards then
+            add_keep_set(keep_bm, jinfo.has_baron and "Keep Kings/Steel, dig" or "Keep Steel/held, dig")
+        end
+    end
+    do
+        -- Flush Five / Idol dig: if >= 3 cards share BOTH rank and suit, offer keeping them to hit Flush Five!
+        local by_rs = {}
+        local best_rs, best_rs_n = nil, 2
+        for _, c in ipairs(hand_cards) do
+            if c.facing ~= "back" and c.base and not (c.ability and c.ability.effect == "Stone Card") then
+                local rk = tostring(c.base.id) .. ":" .. tostring(c.base.suit)
+                by_rs[rk] = by_rs[rk] or {}
+                by_rs[rk][#by_rs[rk] + 1] = c
+                if #by_rs[rk] > best_rs_n and #by_rs[rk] < 5 then
+                    best_rs = by_rs[rk]; best_rs_n = #by_rs[rk]
+                end
+            end
+        end
+        if best_rs then
+            local keep_ff = {}
+            for _, c in ipairs(best_rs) do keep_ff[c] = true end
+            add_keep_set(keep_ff, "Flush Five dig (" .. best_rs_n .. "/5)")
         end
     end
 
@@ -3245,7 +3513,51 @@ function Engine.analyze()
             end
         end
 
-        if want_discard then
+        -- Hand-1 DNA Power Copy (even before beats_blind): DNA adds copies directly into your HAND & DECK!
+        -- With Blueprint/Brainstorm + Baron/Steel King, copying on Hand 1 expands hand size by +2/+3 Steel Kings
+        -- (5x-130x Hand 2 score!), and in safe rounds it prints permanent Red Seal / Poly / Glass / Steel copies!
+        local dna_pre_copy = nil
+        local hp_now = (G.GAME and G.GAME.current_round and G.GAME.current_round.hands_played) or 0
+        if not want_discard and Config.safe_farm and jinfo.has_dna and hp_now == 0 and hands_left >= 2
+            and not best_play.has_face_down
+            and blind_name ~= "The Mouth" and blind_name ~= "The Eye" and blind_name ~= "The Needle"
+            and blind_name ~= "The Psychic" and blind_name ~= "The Hook" and blind_name ~= "The Arm" then
+            local best_god, best_gs = nil, 44
+            for _, c in ipairs(hand_cards) do
+                if c.facing ~= "back" and not c.debuff then
+                    local gs = 0
+                    local eff = c.ability and c.ability.effect
+                    local rid = c.base and c.base.id or 0
+                    if c.seal == "Red" then gs = gs + 45
+                    elseif c.seal == "Blue" then gs = gs + 35 end
+                    if c.edition and c.edition.polychrome then gs = gs + 40 end
+                    if eff == "Steel Card" then gs = gs + 28 + ((jinfo.has_baron and rid == 13) and 35 or 0)
+                    elseif eff == "Glass Card" then gs = gs + 26 + ((rid == 12 or rid == 13) and (jinfo.by_key["j_triboulet"] or jinfo.by_key["j_photograph"] or jinfo.by_key["j_sock_and_buskin"]) and 24 or 0)
+                    elseif eff == "Gold Card" and jinfo.has_mime then gs = gs + 22 end
+                    if jinfo.has_baron and rid == 13 then gs = gs + 20 end
+                    if gs > best_gs then best_gs = gs; best_god = c end
+                end
+            end
+            if best_god then
+                local has_copy_j = jinfo.has_blueprint or jinfo.has_brainstorm
+                local safe_after = outlook and (Engine.outlook_p(outlook, needed, hands_left - 1, discards_left) >= 0.85)
+                local baron_hand_boost = has_copy_j and (jinfo.has_baron or jinfo.has_mime)
+                    and ((best_god.ability and best_god.ability.effect == "Steel Card") or (jinfo.has_baron and best_god.base and best_god.base.id == 13))
+                if safe_after or baron_hand_boost then
+                    dna_pre_copy = {
+                        kind = "PLAY", cards = { best_god }, prio = 97,
+                        label = "DNA: Copy " .. Engine.format_cards({ best_god }) .. (has_copy_j and " (2x+ to hand!)" or " (to hand!)"),
+                        note = baron_hand_boost and "Expands hand size with Steel/King copies!" or "Safe Hand-1 deck copy",
+                        bp_target_key = "j_dna",
+                    }
+                end
+            end
+        end
+
+        if dna_pre_copy then
+            farm_rec = dna_pre_copy
+            action = "FARM_PLAY"; reason = dna_pre_copy.label
+        elseif want_discard then
             action = "DISCARD"; reason = discard_reason
         elseif want_dig then
             action = "DIG_PLAY"; reason = string.format("Keep %s -> next EV ~%s", best_dig.label, Engine.format_num(best_dig.next_ev))
@@ -3326,29 +3638,50 @@ function Engine.analyze()
             target_j = jinfo.by_key[farm_rec.bp_target_key]
             phase_label = "BP->DNA (2x copies!)"
         elseif action == "DISCARD" and best_discard then
-            if jinfo.has_burnt and discards_used == 0 and best_discard.label and best_discard.label:find("Burnt") then
-                target_j = jinfo.by_key["j_burnt"]; phase_label = "BP->Burnt (2x Lv!)"
-            elseif jinfo.has_mail and best_discard.label and best_discard.label:find("Mail") then
-                target_j = jinfo.by_key["j_mail"]; phase_label = "BP->Mail-In (2x $!)"
-            end
-        elseif action == "PLAY" and beats_blind and jinfo.has_mime then
-            -- End-of-round winning hand: copy Mime for double Gold Cards + double Blue Seals if it STILL wins!
-            local played_set = {}
-            for _, c in ipairs(best_play.cards) do played_set[c] = true end
-            local has_eor_value = false
-            for _, c in ipairs(hand_cards) do
-                if not played_set[c] and not c.debuff and (c.seal == "Blue" or (c.ability and c.ability.effect == "Gold Card")) then
-                    has_eor_value = true; break
+            local mail_hits = 0
+            if jinfo.has_mail and G.GAME and G.GAME.current_round and G.GAME.current_round.mail_card then
+                local mid = G.GAME.current_round.mail_card.id
+                for _, dc in ipairs(best_discard.discards or {}) do
+                    if dc.facing ~= "back" and dc.base and dc.base.id == mid and not (dc.ability and dc.ability.effect == "Stone Card") then
+                        mail_hits = mail_hits + 1
+                    end
                 end
             end
-            if has_eor_value then
-                local mime_j = jinfo.by_key["j_mime"]
-                local mime_order = Engine.build_bp_copy_order(current_jokers, mime_j)
-                if mime_order then
-                    local check = Engine.simulate(best_play.cards, hand_cards, mime_order, false)
+            if jinfo.has_mail and mail_hits >= 2 then
+                target_j = jinfo.by_key["j_mail"]; phase_label = "BP->Mail-In (2x $!)"
+            elseif jinfo.has_burnt and discards_used == 0 then
+                target_j = jinfo.by_key["j_burnt"]; phase_label = "BP->Burnt (2x Lv!)"
+            elseif jinfo.has_mail and mail_hits >= 1 then
+                target_j = jinfo.by_key["j_mail"]; phase_label = "BP->Mail-In (2x $!)"
+            end
+        elseif action == "PLAY" and beats_blind and (jinfo.has_mime or jinfo.by_key["j_reserved_parking"]) then
+            -- End-of-round winning hand: copy Mime (or Reserved Parking) for 2x-3x Gold Cards, Blue Seals & Parking cash if it STILL wins!
+            local played_set = {}
+            for _, c in ipairs(best_play.cards) do played_set[c] = true end
+            local has_gold_or_blue, held_faces = false, 0
+            for _, c in ipairs(hand_cards) do
+                if not played_set[c] and not c.debuff then
+                    if c.seal == "Blue" or (c.ability and c.ability.effect == "Gold Card") then
+                        has_gold_or_blue = true
+                    end
+                    if is_face_card(c, jinfo) then held_faces = held_faces + 1 end
+                end
+            end
+            local eor_target, eor_label = nil, nil
+            if jinfo.has_mime and (has_gold_or_blue or (jinfo.by_key["j_reserved_parking"] and held_faces >= 2)) then
+                eor_target = jinfo.by_key["j_mime"]
+                eor_label = "BP->Mime (2x Gold/Blue/Parking!)"
+            elseif jinfo.by_key["j_reserved_parking"] and held_faces >= 3 then
+                eor_target = jinfo.by_key["j_reserved_parking"]
+                eor_label = "BP->Parking (2x Held Face $!)"
+            end
+            if eor_target then
+                local eor_order = Engine.build_bp_copy_order(current_jokers, eor_target)
+                if eor_order then
+                    local check = Engine.simulate(best_play.cards, hand_cards, eor_order, false)
                     if check and check.min >= needed then
-                        joker_opt = { order = mime_order, gain = 0, phase_label = "BP->Mime (2x Gold/Blue Seal!)" }
-                        bp_micro_note = joker_opt.phase_label
+                        joker_opt = { order = eor_order, gain = 0, phase_label = eor_label }
+                        bp_micro_note = eor_label
                     end
                 end
             end

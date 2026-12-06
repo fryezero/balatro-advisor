@@ -447,24 +447,44 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                 end
 
             -- 7. Cryptid (2 copies of strongest card: 1 eval!)
-            elseif key == "c_cryptid" and #best_played >= 1 then
-                local c = best_played[1]
-                local sim_hand = {}
-                for i, hc in ipairs(hand_cards) do sim_hand[i] = hc end
-                local mt = getmetatable(c)
-                local copy1 = setmetatable(shallow_copy_table(c), mt)
-                local copy2 = setmetatable(shallow_copy_table(c), mt)
-                copy1.sort_id = (c.sort_id or 0) + 900001
-                copy2.sort_id = (c.sort_id or 0) + 900002
-                copy1.T = shallow_copy_table(c.T or { x = 100, y = 0, w = 1, h = 1 })
-                copy2.T = shallow_copy_table(c.T or { x = 101, y = 0, w = 1, h = 1 })
-                copy1.T.x = (copy1.T.x or 0) + 100
-                copy2.T.x = (copy2.T.x or 0) + 101
-                copy1.highlighted, copy2.highlighted = false, false
-                sim_hand[#sim_hand + 1] = copy1
-                sim_hand[#sim_hand + 1] = copy2
-                local r = eval_patched_hand(sim_hand)
-                consider(cons, { c }, r, 3, "Create 2 copies", false)
+            elseif key == "c_cryptid" then
+                -- Test BOTH best_played[1] (Flush Five / Glass / Poly) AND best_held (Baron/Mime Red Seal Steel King!)
+                local cryptid_targets = {}
+                if #best_played >= 1 then cryptid_targets[#cryptid_targets + 1] = best_played[1] end
+                if #held_list >= 1 then
+                    local best_h, best_hs = nil, -1
+                    for _, hc in ipairs(held_list) do
+                        local hs = 0
+                        local eff = hc.ability and hc.ability.effect
+                        if eff == "Steel Card" then hs = hs + 50 end
+                        if hc.seal == "Red" then hs = hs + 45 end
+                        if hc.edition and hc.edition.polychrome then hs = hs + 30 end
+                        if jinfo.has_baron and hc.base and hc.base.id == 13 then hs = hs + 60 end
+                        if jinfo.has_shoot_the_moon and hc.base and hc.base.id == 12 then hs = hs + 35 end
+                        if hs > best_hs then best_hs = hs; best_h = hc end
+                    end
+                    if best_h and best_h ~= cryptid_targets[1] then
+                        cryptid_targets[#cryptid_targets + 1] = best_h
+                    end
+                end
+                for _, c in ipairs(cryptid_targets) do
+                    local sim_hand = {}
+                    for i, hc in ipairs(hand_cards) do sim_hand[i] = hc end
+                    local mt = getmetatable(c)
+                    local copy1 = setmetatable(shallow_copy_table(c), mt)
+                    local copy2 = setmetatable(shallow_copy_table(c), mt)
+                    copy1.sort_id = (c.sort_id or 0) + 900001
+                    copy2.sort_id = (c.sort_id or 0) + 900002
+                    copy1.T = shallow_copy_table(c.T or { x = 100, y = 0, w = 1, h = 1 })
+                    copy2.T = shallow_copy_table(c.T or { x = 101, y = 0, w = 1, h = 1 })
+                    copy1.T.x = (copy1.T.x or 0) + 100
+                    copy2.T.x = (copy2.T.x or 0) + 101
+                    copy1.highlighted, copy2.highlighted = false, false
+                    sim_hand[#sim_hand + 1] = copy1
+                    sim_hand[#sim_hand + 1] = copy2
+                    local r = eval_patched_hand(sim_hand)
+                    consider(cons, { c }, r, 3, "Create 2 copies", false)
+                end
 
             -- 8. Hanged Man (only if holding Blackboard/Erosion: 1 eval!)
             elseif key == "c_hanged_man" and (jinfo.by_key["j_blackboard"] or jinfo.by_key["j_erosion"]) then
@@ -542,8 +562,67 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             end
         end
 
+        -- 10a. Stacked Cryptid Record Burst (2..N Perkeo Negative Cryptids -> Billions/Trillions!)
+        local cryptids = {}
+        for _, cons in ipairs(G.consumeables.cards) do
+            if not cons.debuff and cons.facing ~= "back" and cons_key(cons) == "c_cryptid" then
+                cryptids[#cryptids + 1] = cons
+            end
+        end
+        if #cryptids >= 2 then
+            -- Prefer firing Negative copies first if Perkeo is owned (keeps original or other copies safe!)
+            table.sort(cryptids, function(a, b)
+                local na = (a.edition and a.edition.negative) and 1 or 0
+                local nb = (b.edition and b.edition.negative) and 1 or 0
+                return na > nb
+            end)
+            local best_ct = nil
+            local best_cs = -1
+            for _, hc in ipairs(visible_hand) do
+                local hs = (hc.seal == "Red" and 55 or 0) + ((hc.edition and hc.edition.polychrome) and 35 or 0)
+                local eff = hc.ability and hc.ability.effect
+                if eff == "Steel Card" then hs = hs + 50 elseif eff == "Glass Card" then hs = hs + 40 end
+                if jinfo.has_baron and hc.base and hc.base.id == 13 then hs = hs + 70 end
+                if jinfo.by_key["j_triboulet"] and hc.base and (hc.base.id == 12 or hc.base.id == 13) then hs = hs + 55 end
+                if hs > best_cs then best_cs = hs; best_ct = hc end
+            end
+            if best_ct then
+                -- Keep 1 Cryptid if Perkeo is owned AND we can beat the blind with (N-1) Cryptids!
+                local max_fire = math.min(6, #cryptids)
+                local sim_hand = {}
+                for i, hc in ipairs(hand_cards) do sim_hand[i] = hc end
+                local mt = getmetatable(best_ct)
+                for k = 1, max_fire do
+                    for copy_idx = 1, 2 do
+                        local cp = setmetatable(shallow_copy_table(best_ct), mt)
+                        cp.sort_id = (best_ct.sort_id or 0) + 910000 + k * 10 + copy_idx
+                        cp.T = shallow_copy_table(best_ct.T or { x = 100, y = 0, w = 1, h = 1 })
+                        cp.T.x = (cp.T.x or 0) + 100 + k * 2 + copy_idx
+                        cp.highlighted = false
+                        sim_hand[#sim_hand + 1] = cp
+                    end
+                    local r = eval_patched_hand(sim_hand)
+                    if r and r.min >= needed then
+                        local first_c = cryptids[1]
+                        local cb_ok = (not forced_card) or (best_ct == forced_card)
+                        if cb_ok then
+                            best_opt = {
+                                consumable = first_c, name = cons_name(first_c), key = "c_cryptid",
+                                targets = { best_ct }, score = r,
+                                gain_ev = r.ev - base_ev, beats_blind = true, cost_tier = 2,
+                                note = string.format("Cryptid x%d burst!", k), is_death = false,
+                                chain_next = string.format("%dx Cryptid", k),
+                            }
+                        end
+                        break
+                    end
+                end
+            end
+        end
+
         -- Test Enhancement + Enhancement (disjoint targets, e.g. Justice on played card + Chariot on held card!)
         local combo_win = nil
+        if not best_opt or not best_opt.beats_blind then
         for i = 1, math.min(3, #enh_entries) do
             for j = i + 1, math.min(3, #enh_entries) do
                 local a, b = enh_entries[i], enh_entries[j]
@@ -556,6 +635,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                 end
             end
             if combo_win then break end
+        end
         end
 
         -- Test Planet + Enhancement combo

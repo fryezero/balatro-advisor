@@ -70,10 +70,11 @@ function PackAdvisor.get_build_profile(Engine)
         if s > primary_score then primary_hand = name; primary_score = s end
     end
 
-    -- Analyze deck composition (suit bias & rank bias)
+    -- Analyze deck composition (suit bias, rank bias, and single god-card target identity!)
     local suit_counts = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0 }
     local rank_counts = {}
     local deck_size = 0
+    local god_rank, god_suit, god_score = nil, nil, 0
     if G.playing_cards then
         for _, c in ipairs(G.playing_cards) do
             deck_size = deck_size + 1
@@ -84,7 +85,28 @@ function PackAdvisor.get_build_profile(Engine)
                 if c.base.id then
                     rank_counts[c.base.id] = (rank_counts[c.base.id] or 0) + 1
                 end
+                -- Track the single strongest special card in the deck (Red Seal / Poly / Steel King / Glass Face)
+                local gs = (c.seal == "Red" and 60 or 0) + ((c.edition and c.edition.polychrome) and 50 or 0)
+                local eff = c.ability and c.ability.effect
+                if eff == "Steel Card" then gs = gs + 30 elseif eff == "Glass Card" then gs = gs + 28 end
+                if c.base.id == 13 and (jinfo.has_baron or jinfo.by_key["j_triboulet"]) then gs = gs + 35 end
+                if c.base.id == 12 and jinfo.by_key["j_triboulet"] then gs = gs + 30 end
+                if gs > god_score then god_score = gs; god_rank = c.base.id; god_suit = c.base.suit end
             end
+        end
+    end
+
+    -- Secret-Hand Scaling Pivot: once Flush Five / Five of a Kind / Flush House is unlocked & deck-fixed
+    -- (>= 7 of a rank or Triboulet/Idol/Sock/Hack), pivot Planet/Telescope priority to Eris/Planet X/Ceres!
+    local max_r_cnt = 0
+    for _, cnt in pairs(rank_counts) do if cnt > max_r_cnt then max_r_cnt = cnt end end
+    if max_r_cnt >= 7 or jinfo.by_key["j_triboulet"] or jinfo.by_key["j_idol"] then
+        if hand_scores["Flush Five"] then hand_scores["Flush Five"] = hand_scores["Flush Five"] + (max_r_cnt >= 7 and 36 or 20) end
+        if hand_scores["Five of a Kind"] then hand_scores["Five of a Kind"] = hand_scores["Five of a Kind"] + (max_r_cnt >= 7 and 28 or 14) end
+        if hand_scores["Flush House"] then hand_scores["Flush House"] = hand_scores["Flush House"] + (max_r_cnt >= 7 and 20 or 10) end
+        primary_hand, primary_score = "Pair", -1
+        for name, s in pairs(hand_scores) do
+            if s > primary_score then primary_hand = name; primary_score = s end
         end
     end
 
@@ -131,6 +153,8 @@ function PackAdvisor.get_build_profile(Engine)
     local deck_name = (G.GAME and G.GAME.selected_back and G.GAME.selected_back.name) or ""
     local is_plasma = (deck_name == "Plasma Deck")
     local is_painted = (deck_name == "Painted Deck") or (((G.hand and G.hand.config and G.hand.config.card_limit) or 8) >= 10)
+    local cfg = Engine.get_config and Engine.get_config() or {}
+    local is_endless = (cfg.goal_mode == "ENDLESS")
 
     return {
         jinfo = jinfo,
@@ -139,6 +163,7 @@ function PackAdvisor.get_build_profile(Engine)
         deck_name = deck_name,
         is_plasma = is_plasma,
         is_painted = is_painted,
+        is_endless = is_endless,
         hand_scores = hand_scores,
         primary_hand = primary_hand,
         suit_counts = suit_counts,
@@ -146,6 +171,8 @@ function PackAdvisor.get_build_profile(Engine)
         deck_size = deck_size,
         dom_suit = dom_suit,
         dom_rank = dom_rank,
+        god_rank = (god_score >= 60) and god_rank or nil,
+        god_suit = (god_score >= 60) and god_suit or nil,
         has_red_card = jinfo.by_key["j_red_card"] ~= nil,
         has_hologram = jinfo.by_key["j_hologram"] ~= nil,
         has_constellation = jinfo.by_key["j_constellation"] ~= nil,
@@ -166,23 +193,26 @@ local function build_score_raw(card, prof)
     local r = card.base and card.base.id or 0
     local suit = card.base and card.base.suit or ""
 
-    -- Seals (highest value in Balatro — Blue Seal is the #1 Ante 8 scaling engine!)
-    if card.seal == "Blue" then s = s + 64
-    elseif card.seal == "Red" then s = s + 58
+    -- Seals (Blue Seal is #1 for Ante 8 scaling; Red Seal is #1 for Endless & Baron/Triboulet/Photochad!)
+    local exp_retrig = prof.is_endless or prof.jinfo.has_baron or prof.jinfo.has_mime
+        or prof.jinfo.by_key["j_triboulet"] or prof.jinfo.by_key["j_idol"]
+        or (prof.jinfo.by_key["j_photograph"] and prof.jinfo.by_key["j_hanging_chad"])
+    if card.seal == "Blue" then s = s + (prof.is_endless and prof.ante >= 8 and 52 or 64)
+    elseif card.seal == "Red" then s = s + (exp_retrig and 78 or 58)
     elseif card.seal == "Purple" then s = s + 40
     elseif card.seal == "Gold" then s = s + 26 end
 
     -- Editions
     if card.edition then
-        if card.edition.polychrome then s = s + 55
+        if card.edition.polychrome then s = s + (prof.is_endless and 68 or 55)
         elseif card.edition.holo then s = s + ((prof.is_plasma and prof.ante <= 5) and 22 or 30)
         elseif card.edition.foil then s = s + ((prof.is_plasma and prof.ante <= 5) and 38 or 18) end
     end
 
-    -- Enhancements (Plasma Deck values Bonus/Stone chips much higher early; Painted Deck boosts held Steel/Gold!)
-    if eff == "Glass Card" then s = s + 30
-    elseif eff == "Steel Card" then s = s + (prof.is_painted and 42 or 32)
-    elseif eff == "Gold Card" then s = s + (prof.is_painted and 24 or 18)
+    -- Enhancements (Plasma Deck values Bonus/Stone chips much higher early; Painted/Endless/Baron boosts Steel & Glass!)
+    if eff == "Glass Card" then s = s + (exp_retrig and 48 or 30)
+    elseif eff == "Steel Card" then s = s + ((prof.jinfo.has_baron or prof.jinfo.has_mime) and 56 or (prof.is_painted and 42 or (prof.is_endless and 42 or 32)))
+    elseif eff == "Gold Card" then s = s + ((prof.is_painted or prof.jinfo.has_mime) and 28 or 18)
     elseif eff == "Lucky Card" then s = s + 14
     elseif eff == "Bonus Card" then s = s + ((prof.is_plasma and prof.ante <= 5) and 28 or 12)
     elseif eff == "Mult Card" or eff == "Wild Card" then s = s + 12
@@ -202,6 +232,10 @@ local function build_score_raw(card, prof)
     end
     if r == prof.dom_rank and (prof.rank_counts[prof.dom_rank] or 0) >= 5 then
         s = s + 12
+    end
+    if prof.god_rank and r == prof.god_rank then
+        s = s + 16
+        if prof.god_suit and suit == prof.god_suit then s = s + 10 end
     end
     -- Penalize face cards as soon as Ride the Bus is owned (even at +0 Mult!) so Hanged Man/Death remove faces
     if ji.by_key["j_ride_the_bus"] and (r == 11 or r == 12 or r == 13) then s = s - 28 end
@@ -424,7 +458,7 @@ local function analyze_standard_pack(Engine, pack_cards, prof)
 
     -- Skip weak/plain deck-bloat cards unless holding Hologram (+0.25x per added card!).
     -- Without Hologram, only add cards that materially upgrade deck quality (Seals, Editions, Steel/Glass, etc.).
-    local skip_threshold = prof.has_hologram and -50 or (prof.has_red_card and 42 or 34)
+    local skip_threshold = prof.has_hologram and -50 or (prof.is_endless and 54 or (prof.has_red_card and 42 or 34))
     if not best or (not prof.has_hologram and best.score < skip_threshold) then
         local skip_reason = prof.has_red_card and "SKIP -> +3 Mult (Red Card)" or "SKIP STANDARD PACK - Avoid deck bloat"
         return {
@@ -558,7 +592,10 @@ local function score_tarot_or_spectral(Engine, c, prof, hand_cards, is_spectral,
             note = "Destroy " .. #targets .. " weak cards (thin deck!)"
         elseif key == "c_justice" then
             targets = pick_hand_targets(hand_cards, prof, 1, "glass")
-            score = #targets > 0 and 66 or 5
+            local glass_syn = (prof.jinfo.by_key["j_triboulet"] or prof.jinfo.by_key["j_idol"]
+                or prof.jinfo.by_key["j_sock_and_buskin"] or prof.jinfo.by_key["j_dusk"]
+                or (prof.jinfo.by_key["j_photograph"] and prof.jinfo.by_key["j_hanging_chad"])) and 24 or 0
+            score = #targets > 0 and (66 + glass_syn) or 5
             note = "Glass 2x Mult"
         elseif key == "c_chariot" then
             targets = pick_hand_targets(hand_cards, prof, 1, "steel")
@@ -767,8 +804,38 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
     local cfg = Engine.get_config and Engine.get_config() or {}
     local is_endless = (cfg.goal_mode == "ENDLESS")
 
-    -- Perkeo copies a held consumable when leaving the shop: always keep one for it
-    if ji.by_key["j_perkeo"] and #held <= 1 then return nil end
+    -- Perkeo copies a held consumable when leaving the shop: protect ALL copies of our best Perkeo target
+    -- (Cryptid > Observatory Planet > Death > Deja Vu > Chariot/Temperance/Hermit), while still allowing
+    -- inferior junk consumables to be used so Perkeo 100% duplicates the S-tier target!
+    local perkeo_protect_key = nil
+    if ji.by_key["j_perkeo"] then
+        if #held <= 1 then return nil end
+        local has_obs_p = G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_observatory
+        local function pk_rank(c)
+            local k = card_key(c)
+            local set = c.ability and c.ability.set
+            if k == "c_cryptid" then return 100 end
+            if set == "Planet" then
+                local ht = c.ability.consumeable and c.ability.consumeable.hand_type
+                if has_obs_p and ht == prof.primary_hand then return 96 end
+                if has_obs_p then return 55 end
+                return 15
+            end
+            if k == "c_death" then return 88 end
+            if k == "c_deja_vu" then return 86 end
+            if k == "c_trance" then return 82 end
+            if k == "c_chariot" then return (ji.has_baron or ji.has_mime) and 85 or 68 end
+            if k == "c_temperance" or k == "c_hermit" then return 80 end
+            if k == "c_justice" then return 76 end
+            if k == "c_hanged_man" then return 74 end
+            return 22
+        end
+        local best_rk = -1
+        for _, hc in ipairs(held) do
+            local rk = pk_rank(hc)
+            if rk > best_rk then best_rk = rk; perkeo_protect_key = card_key(hc) end
+        end
+    end
 
     local visible, alterable = {}, {}
     local forced_card = nil -- Cerulean Bell keeps one card selected at all times
@@ -812,7 +879,7 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
     local best = nil
 
     for _, c in ipairs(held) do
-        if not c.debuff and c.facing ~= "back" then
+        if not c.debuff and c.facing ~= "back" and (not perkeo_protect_key or card_key(c) ~= perkeo_protect_key) then
             local key = card_key(c)
             local set = c.ability and c.ability.set
             local score, note, targets, is_death = 0, "", {}, false
@@ -956,26 +1023,42 @@ function PackAdvisor.analyze_held_consumables(Engine, hand_cards, opts)
                 local vic = pick_hand_targets(alterable, prof, 1, "weakest")[1]
                 if src and vic and src ~= vic then
                     local ss, vs = build_score_raw(src, prof), build_score_raw(vic, prof)
-                    if ss >= q60 and ss - vs >= 12 then
+                    local min_q = (is_endless or ji.has_baron or ji.by_key["j_idol"] or ji.by_key["j_triboulet"]) and q50 or q60
+                    local min_gap = (is_endless or ji.has_baron or ji.by_key["j_idol"] or ji.by_key["j_triboulet"]) and 8 or 12
+                    if ss >= min_q and ss - vs >= min_gap then
                         ok, is_death = true, true
                         targets = { vic, src } -- LEFT = victim, RIGHT = source
-                        score = 78 + math.min(30, ss * 0.4)
+                        score = 78 + math.min(35, ss * 0.45)
                         note = "Turn " .. Engine.format_cards({ vic }) .. " into a copy of " .. Engine.format_cards({ src })
                     end
                 end
             elseif key == "c_hanged_man" then
+                -- Deep Deck-Fixing: remove the 30-card wall! Thin down to 14 cards in Endless / Baron / Idol / Triboulet
+                -- (and down to 22 cards in standard Ante 8 runs!) so we draw 100% Steel Kings / Flush Five / Idol targets!
+                local deep_thin = is_endless or ji.has_baron or ji.by_key["j_idol"] or ji.by_key["j_triboulet"] or ji.by_key["j_erosion"]
+                local min_deck = deep_thin and 14 or 22
+                local cut_q = deep_thin and q50 or q30
                 local weakest = pick_hand_targets(alterable, prof, 2, "weakest")
                 for _, tc in ipairs(weakest) do
-                    if build_score_raw(tc, prof) <= q30 and prof.deck_size - #targets > 30 then targets[#targets + 1] = tc end
+                    local r = tc.base and tc.base.id or 0
+                    local eff = tc.ability and tc.ability.effect
+                    local keep_special = (tc.seal == "Red" or tc.seal == "Blue")
+                        or (tc.edition and tc.edition.polychrome)
+                        or (eff == "Steel Card" or eff == "Glass Card")
+                        or (ji.has_baron and r == 13)
+                        or (prof.god_rank and r == prof.god_rank)
+                    if not keep_special and build_score_raw(tc, prof) <= cut_q and prof.deck_size - #targets > min_deck then
+                        targets[#targets + 1] = tc
+                    end
                 end
                 if #targets > 0 then
                     ok = true
-                    score = 68 + (ji.by_key["j_erosion"] and 25 or 0)
+                    score = 68 + (ji.by_key["j_erosion"] and 25 or 0) + (deep_thin and 14 or 0)
                     note = "Destroy " .. #targets .. " weak card" .. (#targets > 1 and "s" or "") .. " to thin the deck"
                 end
             elseif key == "c_immolate" then
                 local h_left = (G.GAME and G.GAME.current_round and tonumber(G.GAME.current_round.hands_left)) or 0
-                if #(hand_cards or {}) >= 6 and h_left >= 2 and prof.deck_size > 25
+                if #(hand_cards or {}) >= 6 and h_left >= 2 and prof.deck_size > 18
                     and (type(c.can_use_consumeable) ~= "function" or c:can_use_consumeable()) then
                     ok = true
                     score = 94 + (ji.by_key["j_erosion"] and 25 or 0)
