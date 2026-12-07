@@ -1194,6 +1194,68 @@ G.FUNCS.advisor_toggle_preview = function(e)
     play_sound("button")
 end
 
+function BALATRO_ADVISOR.hide_toast()
+    if BALATRO_ADVISOR.toast then
+        pcall(function() BALATRO_ADVISOR.toast:remove() end)
+        BALATRO_ADVISOR.toast = nil
+    end
+    BALATRO_ADVISOR.toast_until = nil
+end
+
+function BALATRO_ADVISOR.show_toast(title, subtitle, accent_colour, duration)
+    if BALATRO_ADVISOR.headless or not G or not G.ROOM_ATTACH or not UIBox then return end
+    BALATRO_ADVISOR.hide_toast()
+    local rows = {
+        {
+            n = G.UIT.R,
+            config = { align = "cm", colour = accent_colour or G.C.BLUE, r = 0.08, padding = 0.06, minw = 4.2 },
+            nodes = {
+                { n = G.UIT.T, config = { text = title, scale = 0.38, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+    if subtitle and subtitle ~= "" then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.03 },
+            nodes = {
+                { n = G.UIT.T, config = { text = subtitle, scale = 0.27, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+    local ok, box = pcall(function()
+        return UIBox {
+            definition = {
+                n = G.UIT.ROOT,
+                config = {
+                    align = "cm",
+                    colour = G.C.DYN_UI.DARK,
+                    outline = 1,
+                    outline_colour = accent_colour or G.C.BLUE,
+                    r = 0.14,
+                    padding = 0.08,
+                    emboss = 0.06,
+                },
+                nodes = rows,
+            },
+            config = {
+                instance_type = "POPUP",
+                align = "tmi",
+                offset = { x = 0, y = 0.35 },
+                major = G.ROOM_ATTACH,
+                bond = "Weak",
+            },
+        }
+    end)
+    if ok and box then
+        if box.states and box.states.collide then box.states.collide.can = false end
+        pcall(function() box:juice_up(0.12, 0.12) end)
+        BALATRO_ADVISOR.toast = box
+        local now_t = love and love.timer and love.timer.getTime() or 0
+        BALATRO_ADVISOR.toast_until = now_t + (duration or 1.8)
+    end
+end
+
 -- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M]!
 G.FUNCS.advisor_toggle_goal_mode = function(e)
     mod_config.goal_mode = (mod_config.goal_mode == "ENDLESS") and "ANTE8" or "ENDLESS"
@@ -1201,6 +1263,11 @@ G.FUNCS.advisor_toggle_goal_mode = function(e)
     if SMODS and SMODS.save_mod_config then pcall(SMODS.save_mod_config, SMODS.current_mod) end
     BALATRO_ADVISOR.last_sig = nil
     play_sound("button")
+    if mod_config.goal_mode == "ENDLESS" then
+        BALATRO_ADVISOR.show_toast("MODE: ENDLESS HIGH-SCORE", "Chasing billions/trillions  |  [M] to switch", G.C.PURPLE, 1.8)
+    else
+        BALATRO_ADVISOR.show_toast("MODE: ANTE 8 WIN", "Consistent Ante 8 / Stake wins  |  [M] to switch", G.C.BLUE, 1.8)
+    end
 end
 
 G.FUNCS.advisor_cycle_goal_mode = function(args)
@@ -1500,6 +1567,13 @@ function Game:update(dt)
 
     -- The dev harness drives analysis itself and needs no HUD
     if BALATRO_ADVISOR.headless then return end
+
+    if BALATRO_ADVISOR.toast then
+        local now_t = love and love.timer and love.timer.getTime() or 0
+        if now_t >= (BALATRO_ADVISOR.toast_until or 0) then
+            BALATRO_ADVISOR.hide_toast()
+        end
+    end
 
     if not mod_config.enabled then
         if BALATRO_ADVISOR.hud then BALATRO_ADVISOR.hide_hud() end
