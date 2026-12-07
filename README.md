@@ -117,6 +117,13 @@ WINEDLLOVERRIDES="winmm=n,b" %command%
 ```
 Then launch **Balatro** normally from Steam.
 
+### iOS (iPhone / iPad `.ipa` Sideload)
+Build a standalone sideloadable `.ipa` with Balatro Advisor v5.0.0 embedded directly inside `game.love` (no jailbreak, no Lovely/SMODS dylib needed; includes touch-native double-tap-to-confirm buttons and a tappable `Ante8` / `Endless` mode toggle):
+```bash
+python3 ./scripts/build_ios_ipa.py --out ./Balatro-Advisor.ipa
+```
+Then sideload `Balatro-Advisor.ipa` onto your iPhone/iPad with **Sideloadly**, **AltStore**, **SideStore**, **LiveContainer**, **Feather**, or **ESign**.
+
 ### Updating Just the Mod Later
 ```bash
 # macOS / Linux

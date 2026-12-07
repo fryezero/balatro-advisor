@@ -1,17 +1,77 @@
 -- Balatro Advisor v5.0 - HUD, hotkeys, config UI and the background analysis runner
+-- Supports both desktop Steamodded (SMODS) and standalone embedded builds (iOS/Android game.love).
 
-local mod_path = SMODS.current_mod.path
-local mod_config = SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
-SMODS.current_mod.config = mod_config
+if type(sendInfoMessage) ~= "function" then
+    function sendInfoMessage(msg, tag) print("[" .. tostring(tag or "INFO") .. "] " .. tostring(msg)) end
+end
+if type(sendErrorMessage) ~= "function" then
+    function sendErrorMessage(msg, tag) print("[" .. tostring(tag or "ERROR") .. "] " .. tostring(msg)) end
+end
+
+local is_mobile = (love and love.system and (love.system.getOS() == "iOS" or love.system.getOS() == "Android")) == true
+local has_smods = (SMODS and SMODS.current_mod) ~= nil
+local mod_path = has_smods and SMODS.current_mod.path or nil
+
+local STANDALONE_CFG_FILE = "balatro_advisor_config.lua"
+local function load_standalone_config()
+    if love and love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo(STANDALONE_CFG_FILE) then
+        local ok, fn = pcall(love.filesystem.load, STANDALONE_CFG_FILE)
+        if ok and type(fn) == "function" then
+            local ok2, tbl = pcall(fn)
+            if ok2 and type(tbl) == "table" then return tbl end
+        end
+    end
+    return { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true, space_confirm = true }
+end
+local function save_config(cfg)
+    if has_smods and SMODS.save_mod_config then
+        pcall(SMODS.save_mod_config, SMODS.current_mod)
+    elseif love and love.filesystem and love.filesystem.write then
+        local body = string.format(
+            "return { enabled = %s, goal_mode = %q, safe_farm = %s, bp_micro = %s, space_confirm = %s }\n",
+            tostring(cfg.enabled ~= false),
+            tostring(cfg.goal_mode or "ANTE8"),
+            tostring(cfg.safe_farm ~= false),
+            tostring(cfg.bp_micro ~= false),
+            tostring(cfg.space_confirm ~= false)
+        )
+        pcall(love.filesystem.write, STANDALONE_CFG_FILE, body)
+    end
+end
+
+local mod_config = has_smods
+    and (SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true })
+    or load_standalone_config()
+if has_smods then SMODS.current_mod.config = mod_config end
+if mod_config.enabled == nil then mod_config.enabled = true end
+if mod_config.goal_mode == nil then mod_config.goal_mode = "ANTE8" end
+if mod_config.safe_farm == nil then mod_config.safe_farm = true end
+if mod_config.bp_micro == nil then mod_config.bp_micro = true end
 if mod_config.space_confirm == nil then mod_config.space_confirm = true end -- configs saved before this option existed
 
-local FastSim = assert(loadfile(mod_path .. "fast_sim.lua"))()
-local Engine = assert(loadfile(mod_path .. "advisor_engine.lua"))()
-local ShopAdvisor = assert(loadfile(mod_path .. "shop_advisor.lua"))()
-local ConsumableAdvisor = assert(loadfile(mod_path .. "consumable_advisor.lua"))()
-local PackAdvisor = assert(loadfile(mod_path .. "pack_advisor.lua"))()
-local BlindAdvisor = assert(loadfile(mod_path .. "blind_advisor.lua"))()
-local QA = assert(loadfile(mod_path .. "quick_actions.lua"))()
+local function load_mod_file(rel)
+    if mod_path and mod_path ~= "" then
+        local fn, err = loadfile(mod_path .. rel)
+        if fn then return fn() end
+        if not (love and love.filesystem and love.filesystem.load) then
+            error(err)
+        end
+    end
+    if love and love.filesystem and love.filesystem.load then
+        local fn, err = love.filesystem.load("BalatroAdvisor/" .. rel)
+        if fn then return fn() end
+        error("Failed to load BalatroAdvisor/" .. rel .. ": " .. tostring(err))
+    end
+    return assert(loadfile((mod_path or "") .. rel))()
+end
+
+local FastSim = load_mod_file("fast_sim.lua")
+local Engine = load_mod_file("advisor_engine.lua")
+local ShopAdvisor = load_mod_file("shop_advisor.lua")
+local ConsumableAdvisor = load_mod_file("consumable_advisor.lua")
+local PackAdvisor = load_mod_file("pack_advisor.lua")
+local BlindAdvisor = load_mod_file("blind_advisor.lua")
+local QA = load_mod_file("quick_actions.lua")
 
 Engine.set_fast_sim(FastSim)
 Engine.set_config(mod_config)
@@ -247,17 +307,43 @@ end
 
 -- Panel button text with its hotkey: "[1] ..." for the recommended step, "[2]"/"[4]" for the
 -- alternatives, and "[Space] ..." once that button's step is preselected and waiting for confirmation.
+-- On touch devices (iOS/Android), tapping an armed button a second time confirms it directly!
 local function hk(src, text)
     local a = QA.armed
-    if a and a.src == src then return "[Space] " .. tostring(a.label or text) end
+    if a and a.src == src then
+        return (is_mobile and "TAP: " or "[Space] ") .. tostring(a.label or text)
+    end
+    if is_mobile then return text end
     local k = QA.key_for(src)
     return (k and ("[" .. k .. "] ") or "") .. text
+end
+
+local function mode_toggle_button(scale, padding)
+    if not is_mobile then return nil end
+    local is_end = (mod_config.goal_mode == "ENDLESS")
+    return {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = is_end and G.C.PURPLE or G.C.BLUE,
+            r = 0.1,
+            padding = padding or 0.06,
+            minw = 0.85,
+            emboss = 0.04,
+            button = "advisor_toggle_goal_mode",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = is_end and "Endless" or "Ante8", scale = scale or 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
 end
 
 -- Button for a recommended step that has no button of its own (reroll, next round, skip, play blind)
 local function extra_step_button(scale, padding)
     local step, is_armed = QA.extra_step()
     if not step then return nil end
+    local prefix = is_armed and (is_mobile and "TAP: " or "[Space] ") or (is_mobile and "" or "[1] ")
     return {
         n = G.UIT.C,
         config = {
@@ -271,7 +357,7 @@ local function extra_step_button(scale, padding)
             hover = true,
         },
         nodes = {
-            { n = G.UIT.T, config = { text = (is_armed and "[Space] " or "[1] ") .. step.label, scale = scale or 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            { n = G.UIT.T, config = { text = prefix .. step.label, scale = scale or 0.29, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 end
@@ -330,7 +416,8 @@ local function build_shop_hud_definition(res)
     end
 
     if res.joker_opt then
-        local jlbl = res.joker_opt.phase_label and ("[3] " .. res.joker_opt.phase_label) or "[3] Sort Jokers"
+        local pfx = is_mobile and "" or "[3] "
+        local jlbl = res.joker_opt.phase_label and (pfx .. res.joker_opt.phase_label) or (pfx .. "Sort Jokers")
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -352,6 +439,9 @@ local function build_shop_hud_definition(res)
     local extra_btn = extra_step_button()
     if extra_btn then btn_nodes[#btn_nodes + 1] = extra_btn end
 
+    local mbtn = mode_toggle_button(0.27, 0.06)
+    if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
         config = {
@@ -359,13 +449,13 @@ local function build_shop_hud_definition(res)
             colour = G.C.GREY,
             r = 0.1,
             padding = 0.06,
-            minw = 0.50,
+            minw = is_mobile and 0.65 or 0.50,
             emboss = 0.04,
             button = "advisor_toggle_collapse",
             hover = true,
         },
         nodes = {
-            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 
@@ -465,13 +555,13 @@ local function build_pack_hud_definition(res)
                 colour = G.C.GREY,
                 r = 0.08,
                 padding = 0.045,
-                minw = 0.42,
+                minw = is_mobile and 0.60 or 0.42,
                 emboss = 0.03,
                 button = "advisor_toggle_collapse",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
 
@@ -527,6 +617,9 @@ local function build_pack_hud_definition(res)
     local extra_btn = extra_step_button()
     if extra_btn then btn_nodes[#btn_nodes + 1] = extra_btn end
 
+    local mbtn = mode_toggle_button(0.27, 0.06)
+    if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
         config = {
@@ -534,13 +627,13 @@ local function build_pack_hud_definition(res)
             colour = G.C.GREY,
             r = 0.1,
             padding = 0.06,
-            minw = 0.50,
+            minw = is_mobile and 0.65 or 0.50,
             emboss = 0.04,
             button = "advisor_toggle_collapse",
             hover = true,
         },
         nodes = {
-            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 
@@ -616,12 +709,15 @@ local function build_blind_select_hud_definition(res)
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = "[3] " .. res.joker_opt.phase_label, scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = (is_mobile and "" or "[3] ") .. res.joker_opt.phase_label, scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
     local extra_btn = extra_step_button(0.27, 0.045)
     if extra_btn then top_cols[#top_cols + 1] = extra_btn end
+
+    local mbtn_b = mode_toggle_button(0.25, 0.045)
+    if mbtn_b then top_cols[#top_cols + 1] = mbtn_b end
 
     top_cols[#top_cols + 1] = {
         n = G.UIT.C,
@@ -630,13 +726,13 @@ local function build_blind_select_hud_definition(res)
             colour = G.C.GREY,
             r = 0.08,
             padding = 0.045,
-            minw = 0.42,
+            minw = is_mobile and 0.60 or 0.42,
             emboss = 0.03,
             button = "advisor_toggle_collapse",
             hover = true,
         },
         nodes = {
-            { n = G.UIT.T, config = { text = "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 
@@ -688,7 +784,7 @@ local function build_hud_definition()
                         hover = true,
                     },
                     nodes = {
-                        { n = G.UIT.T, config = { text = "Advisor [H]", scale = 0.33, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                        { n = G.UIT.T, config = { text = is_mobile and "Advisor" or "Advisor [H]", scale = 0.33, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
                     },
                 },
             },
@@ -725,7 +821,7 @@ local function build_hud_definition()
             if cr.is_rng_last_resort then
                 headline = string.format("LAST RESORT: Use %s (%s)", cr.name, cr.note or "try luck!")
                 cards_line = string.format("Without it: %s (%s) < Need %s", bp.hand_name, Engine.format_num(bp.min), Engine.format_num(res.needed))
-                subline = "Press [1] then [Space] before playing the final hand!"
+                subline = is_mobile and "Tap Prep twice to use before playing the final hand!" or "Press [1] then [Space] before playing the final hand!"
             else
                 local target_str = (#cr.targets > 0) and (" on " .. Engine.format_cards(cr.targets)) or ""
                 local new_score_str = cr.score.min == cr.score.max
@@ -966,7 +1062,8 @@ local function build_hud_definition()
     end
 
     if res and res.joker_opt then
-        local jlbl = res.joker_opt.phase_label and ("[3] " .. res.joker_opt.phase_label) or "[3] Sort Jokers"
+        local pfx = is_mobile and "" or "[3] "
+        local jlbl = res.joker_opt.phase_label and (pfx .. res.joker_opt.phase_label) or (pfx .. "Sort Jokers")
         btn_nodes[#btn_nodes + 1] = {
             n = G.UIT.C,
             config = {
@@ -985,6 +1082,9 @@ local function build_hud_definition()
         }
     end
 
+    local mbtn_h = mode_toggle_button(0.27, 0.07)
+    if mbtn_h then btn_nodes[#btn_nodes + 1] = mbtn_h end
+
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
         config = {
@@ -992,13 +1092,13 @@ local function build_hud_definition()
             colour = G.C.GREY,
             r = 0.1,
             padding = 0.07,
-            minw = 0.50,
+            minw = is_mobile and 0.65 or 0.50,
             emboss = 0.04,
             button = "advisor_toggle_collapse",
             hover = true,
         },
         nodes = {
-            { n = G.UIT.T, config = { text = "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
         },
     }
 
@@ -1256,17 +1356,17 @@ function BALATRO_ADVISOR.show_toast(title, subtitle, accent_colour, duration)
     end
 end
 
--- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M]!
+-- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M] (or Mode button on mobile)!
 G.FUNCS.advisor_toggle_goal_mode = function(e)
     mod_config.goal_mode = (mod_config.goal_mode == "ENDLESS") and "ANTE8" or "ENDLESS"
     Engine.set_config(mod_config)
-    if SMODS and SMODS.save_mod_config then pcall(SMODS.save_mod_config, SMODS.current_mod) end
+    save_config(mod_config)
     BALATRO_ADVISOR.last_sig = nil
     play_sound("button")
     if mod_config.goal_mode == "ENDLESS" then
-        BALATRO_ADVISOR.show_toast("MODE: ENDLESS HIGH-SCORE", "Chasing billions/trillions  |  [M] to switch", G.C.PURPLE, 1.8)
+        BALATRO_ADVISOR.show_toast("MODE: ENDLESS HIGH-SCORE", is_mobile and "Chasing billions/trillions" or "Chasing billions/trillions  |  [M] to switch", G.C.PURPLE, 1.8)
     else
-        BALATRO_ADVISOR.show_toast("MODE: ANTE 8 WIN", "Consistent Ante 8 / Stake wins  |  [M] to switch", G.C.BLUE, 1.8)
+        BALATRO_ADVISOR.show_toast("MODE: ANTE 8 WIN", is_mobile and "Consistent Ante 8 / Stake wins" or "Consistent Ante 8 / Stake wins  |  [M] to switch", G.C.BLUE, 1.8)
     end
 end
 
@@ -1274,11 +1374,12 @@ G.FUNCS.advisor_cycle_goal_mode = function(args)
     if not args then return end
     mod_config.goal_mode = (args.to_key == 2) and "ENDLESS" or "ANTE8"
     Engine.set_config(mod_config)
-    if SMODS and SMODS.save_mod_config then pcall(SMODS.save_mod_config, SMODS.current_mod) end
+    save_config(mod_config)
     BALATRO_ADVISOR.last_sig = nil
 end
 
 -- Native Steamodded Mod Config UI (Mods -> Balatro Advisor -> Config)
+if has_smods then
 SMODS.current_mod.config_tab = function()
     local nodes = {
         create_toggle({
@@ -1346,6 +1447,7 @@ SMODS.current_mod.config_tab = function()
         config = { align = "cm", padding = 0.1, r = 0.1, colour = G.C.BLACK },
         nodes = nodes,
     }
+end
 end
 
 -- Prep consumable: highlights target hand cards (auto-ordering LEFT=victim, RIGHT=source for Death!)
@@ -1453,9 +1555,13 @@ QA.init({
     end,
 })
 
--- Panel buttons: clicking one preselects its step, exactly like its hotkey. If the step cannot be
--- armed (advice still updating), fall back to just highlighting.
+-- Panel buttons: clicking one preselects its step, exactly like its hotkey.
+-- On touch devices (iOS/Android), tapping an already-armed button confirms it directly!
 local function arm_or(src, fallback)
+    if is_mobile and QA.armed and QA.armed.src == src then
+        QA.confirm()
+        return
+    end
     if not QA.arm_src(src) then fallback() end
 end
 
@@ -1476,7 +1582,13 @@ G.FUNCS.advisor_arm_cons = function(e) arm_or("cons", G.FUNCS.advisor_prep_consu
 G.FUNCS.advisor_arm_buy = function(e) arm_or("buy", G.FUNCS.advisor_focus_buy) end
 G.FUNCS.advisor_arm_sell = function(e) arm_or("sell", G.FUNCS.advisor_focus_sell) end
 G.FUNCS.advisor_arm_pick = function(e) arm_or("pick", G.FUNCS.advisor_prep_pack_pick) end
-G.FUNCS.advisor_arm_recommended = function(e) QA.press("1") end
+G.FUNCS.advisor_arm_recommended = function(e)
+    if is_mobile and QA.armed and QA.armed.src == "extra" then
+        QA.confirm()
+        return
+    end
+    QA.press("1")
+end
 
 G.FUNCS.advisor_toggle_collapse = function(e)
     BALATRO_ADVISOR.collapsed = not BALATRO_ADVISOR.collapsed
