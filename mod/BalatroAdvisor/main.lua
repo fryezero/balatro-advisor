@@ -1,4 +1,4 @@
--- Balatro Advisor v4.0 - HUD, hotkeys, config UI and the background analysis runner
+-- Balatro Advisor v5.0 - HUD, hotkeys, config UI and the background analysis runner
 
 local mod_path = SMODS.current_mod.path
 local mod_config = SMODS.current_mod.config or { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
@@ -1638,7 +1638,7 @@ function Game:update(dt)
             BALATRO_ADVISOR.co = nil
             BALATRO_ADVISOR.result_sig = nil
             BALATRO_ADVISOR.result = { error = "Advisor error (see log)" }
-            sendErrorMessage("BalatroAdvisor v4.0 coroutine error: " .. tostring(res), "BalatroAdvisor")
+            sendErrorMessage("BalatroAdvisor v5.0 coroutine error: " .. tostring(res), "BalatroAdvisor")
             BALATRO_ADVISOR.render_hud()
         elseif coroutine.status(BALATRO_ADVISOR.co) == "dead" then
             BALATRO_ADVISOR.co = nil
@@ -1659,4 +1659,4 @@ function Game:update(dt)
     end
 end
 
-sendInfoMessage("Balatro Advisor v4.0 loaded (all 15 decks + Endless billions/trillions engine + AM-GM multi-copy + FastSim + quick actions)!", "BalatroAdvisor")
+sendInfoMessage("Balatro Advisor v5.0 loaded (all 15 decks + Gold Stake + Auto-Endless quadrillion engine + AM-GM multi-copy + FastSim + quick actions)!", "BalatroAdvisor")

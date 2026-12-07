@@ -7,6 +7,18 @@ local Engine = {}
 local FastSim = nil
 local Config = { enabled = true, goal_mode = "ANTE8", safe_farm = true, bp_micro = true }
 
+-- True when the player explicitly set Endless Mode OR has already won Ante 8 and continued into Endless.
+function Engine.is_endless_mode()
+    if Config.goal_mode == "ENDLESS" then return true end
+    if G and G.GAME then
+        if G.GAME.won == true then return true end
+        local ante = G.GAME.round_resets and tonumber(G.GAME.round_resets.ante) or 1
+        local win_ante = tonumber(G.GAME.win_ante) or 8
+        if ante > win_ante then return true end
+    end
+    return false
+end
+
 -- The advisor's own random numbers for its sampling. Seeded from the game state before every
 -- analysis, so the same situation always produces the same advice (math.random is shared with the
 -- game's visual effects and would make recommendations flicker between identical states).
@@ -624,6 +636,88 @@ local function scaling_reset_penalty(res, jinfo, needed, hands_left)
     return penalty, warn
 end
 
+local REPEATABLE_CARD_SHARP_HANDS = {
+    ["High Card"] = 1.36,
+    ["Pair"] = 1.38,
+    ["Two Pair"] = 1.24,
+}
+
+-- Multi-hand tactical multiplier for non-winning plays when hands_left >= 2:
+-- 1) Card Sharp: unlocking 3x on a repeatable hand for remaining hands beats a 1-off hand!
+-- 2) Permanent Scaling & Cash triggers (Trousers, Runner, Square, Wee, Vampire, Hiker, 6th Sense, Gold Seal/Business/Ticket)
+-- 3) Non-winning Glass / Blue Seal / Steel King / Dusk-Acrobat conservation (don't burn irreplaceable cards for tiny chip gains!)
+local function non_winning_tactical_mult(res, played_cards, hand_cards, jinfo, needed, hands_left)
+    if not res or hands_left < 2 or needed <= 0 then return 1 end
+    local mult = 1.0
+    local bname = (G and G.GAME and G.GAME.blind and not G.GAME.blind.disabled and G.GAME.blind.name) or ""
+    if jinfo then
+        -- 1. Card Sharp unlock credit (only when not yet played this round & blind allows repeating!)
+        if jinfo.by_key["j_card_sharp"] and bname ~= "The Eye" and bname ~= "The Needle" then
+            local hd = G and G.GAME and G.GAME.hands and G.GAME.hands[res.hand_name]
+            local ptr = (hd and hd.played_this_round) or 0
+            if ptr == 0 then
+                local cs_m = REPEATABLE_CARD_SHARP_HANDS[res.hand_name]
+                if not cs_m and res.hand_name == "Flush" then
+                    -- Flush is easily repeatable on Checkered / Smeared / flush-fixed decks
+                    local flush_easy = jinfo.has_smeared or (G and G.GAME and G.GAME.selected_back and G.GAME.selected_back.name == "Checkered Deck")
+                    if flush_easy then cs_m = 1.24 end
+                end
+                if cs_m then mult = mult * cs_m end
+            end
+        end
+
+        -- 2. Permanent scaling & econ play credit (compounds across the entire run!)
+        if jinfo.has_trousers and (res.hand_name == "Two Pair" or res.hand_name == "Full House") then mult = mult * 1.12 end
+        if jinfo.has_runner and (res.hand_name == "Straight" or res.hand_name == "Straight Flush") then mult = mult * 1.12 end
+        if jinfo.has_square and #played_cards == 4 then mult = mult * 1.10 end
+        if jinfo.has_wee and (res.twos_scored or 0) > 0 then mult = mult * (1 + 0.08 * math.min(3, res.twos_scored)) end
+        if jinfo.by_key["j_ride_the_bus"] and not (res.face_scored or (jinfo.has_pareidolia and (res.scoring_count or 0) > 0)) then
+            mult = mult * 1.05
+        end
+        if jinfo.has_vampire and (res.enhanced_scored or 0) > 0 then mult = mult * (1 + 0.06 * math.min(3, res.enhanced_scored)) end
+        if jinfo.has_hiker and (res.scoring_count or 0) > 0 then mult = mult * (1 + 0.02 * math.min(5, res.scoring_count)) end
+        if jinfo.by_key["j_supernova"] then
+            local mph_s = G and G.GAME and G.GAME.current_round and G.GAME.current_round.most_played_poker_hand
+            if mph_s and res.hand_name == mph_s then mult = mult * 1.12 end
+        end
+        local hpr = (G and G.GAME and G.GAME.current_round and G.GAME.current_round.hands_played) or 0
+        if jinfo.has_sixth_sense and hpr == 0 and #played_cards == 1 and played_cards[1].base and played_cards[1].base.id == 6 then
+            mult = mult * 1.28
+        end
+    end
+
+    -- Immediate cash earned on this play (Gold Seal, Business Card, Golden Ticket, Rough Gem, To Do List)
+    if (res.dollars or 0) > 0 then
+        mult = mult * (1 + math.min(0.18, res.dollars * 0.025))
+    end
+
+    -- 3. Non-winning Glass & Held-Card conservation (avoid wasting Glass / Blue Seal / Steel Kings on non-winning hands!)
+    local has_dusk = jinfo and jinfo.by_key["j_dusk"] ~= nil
+    if (res.glass_scored or 0) > 0 then
+        local g_pen = has_dusk and 0.90 or 0.94
+        mult = mult * (g_pen ^ math.min(3, res.glass_scored))
+    end
+    local played_hold_loss = 0
+    for _, c in ipairs(played_cards) do
+        if not c.debuff then
+            if c.seal == "Blue" then played_hold_loss = played_hold_loss + 0.05 end
+            local eff = c.ability and c.ability.effect
+            if eff == "Steel Card" then
+                played_hold_loss = played_hold_loss + ((jinfo and (jinfo.has_baron or jinfo.has_mime)) and 0.08 or 0.04)
+            elseif eff == "Gold Card" and jinfo and jinfo.has_mime then
+                played_hold_loss = played_hold_loss + 0.04
+            end
+            if has_dusk and c.seal == "Red" and res.ev < needed * 0.65 then
+                played_hold_loss = played_hold_loss + 0.06
+            end
+        end
+    end
+    if played_hold_loss > 0 then
+        mult = mult * math.max(0.75, 1 - played_hold_loss)
+    end
+    return mult
+end
+
 local function is_better_play(cand, best, cand_cards, best_cards, hand_cards, jinfo, needed, hands_left)
     if not best then return true end
     local cand_wins = needed > 0 and cand.min >= needed
@@ -649,8 +743,8 @@ local function is_better_play(cand, best, cand_cards, best_cards, hand_cards, ji
         return #cand_cards < #best_cards
     end
 
-    local cand_eff = cand.ev * (1 - cp)
-    local best_eff = best.ev * (1 - bp)
+    local cand_eff = cand.ev * (1 - cp) * non_winning_tactical_mult(cand, cand_cards, hand_cards, jinfo, needed, hands_left)
+    local best_eff = best.ev * (1 - bp) * non_winning_tactical_mult(best, best_cards, hand_cards, jinfo, needed, hands_left)
 
     if math.abs(cand_eff - best_eff) > 0.5 then return cand_eff > best_eff end
     if cand.min ~= best.min then return cand.min > best.min end
@@ -677,7 +771,7 @@ end
 function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, ultra_fast, allow_face_down)
     local candidates = {}
     local seen = {}
-    local limit_cands = ultra_fast and 6 or 28
+    local limit_cands = ultra_fast and 6 or 36
 
     local function add_cand(cards)
         if #candidates >= limit_cands then return end
@@ -855,8 +949,9 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
     -- 0. Flush Five & Baron/Mime High-Card Protection (never crowded out by candidate cap!)
     if max_select >= 5 then
         -- Explicit Flush Five candidate whenever any rank has >= 5 cards of the same suit (counting Wilds)
-        for _, rlist in pairs(by_rank) do
-            if #rlist >= 5 then
+        for r = 14, 2, -1 do
+            local rlist = by_rank[r]
+            if rlist and #rlist >= 5 then
                 local r_by_suit = { Spades = {}, Hearts = {}, Clubs = {}, Diamonds = {} }
                 for _, c in ipairs(rlist) do
                     local eff = c.ability and c.ability.effect
@@ -901,6 +996,90 @@ function Engine.generate_play_candidates(hand_cards, max_select, forced, jinfo, 
             if lowest_hold then
                 add_cand({ lowest_hold })
                 if need_5_pad then local p = pad_to({ lowest_hold }, max_select); if p then add_cand(p) end end
+            end
+        end
+    end
+
+    -- 0c. Blackboard (3x if all held cards are Spades/Clubs) & Half Joker (+20 Mult on <=3 cards):
+    -- Add dedicated triggering candidates BEFORE the ultra_fast 6-candidate cap so shop/outlook sims
+    -- accurately see Blackboard 3x and Half Joker +20 Mult!
+    if jinfo and jinfo.by_key["j_blackboard"] then
+        local reds = {}
+        for _, c in ipairs(visible) do
+            local eff = c.ability and c.ability.effect
+            local suit = c.base and c.base.suit
+            local is_black = (eff ~= "Stone Card") and (eff == "Wild Card" or suit == "Spades" or suit == "Clubs")
+            if not is_black then reds[#reds + 1] = c end
+        end
+        if #reds >= 1 and #reds <= max_select then
+            add_cand(reds)
+            if need_5_pad and #reds < max_select then
+                local p = pad_to(reds, max_select)
+                if p then add_cand(p) end
+            end
+        end
+    end
+    if jinfo and jinfo.by_key["j_half"] and not need_5_pad and max_select >= 1 then
+        -- Best <=3 card hand (top Pair/Trips or High Card) for Half Joker +20 Mult
+        local best_r_list = nil
+        for r = 14, 2, -1 do
+            local rl = by_rank[r]
+            if rl and #rl >= 2 and (not best_r_list or #rl > #best_r_list) then best_r_list = rl end
+        end
+        if best_r_list then
+            local sc = sort_strength(best_r_list, false)
+            local take = {}
+            for i = 1, math.min(3, max_select, #sc) do take[i] = sc[i] end
+            add_cand(take)
+        elseif #visible >= 1 then
+            add_cand({ sort_strength(visible, false)[1] })
+        end
+    end
+
+    -- 0b. Explicit Flush House & Straight Flush candidates (vital on 10-20 card Painted/Serpent/Cryptid hands!)
+    if not ultra_fast and max_select >= 5 then
+        local str_min_sf = (jinfo and jinfo.has_four_fingers) and 4 or 5
+        for _, s in ipairs(SUITS) do
+            local slist = by_suit[s]
+            if #slist >= str_min_sf then
+                local s_by_rank = {}
+                for _, c in ipairs(slist) do
+                    local r = c.base and c.base.id
+                    if r then
+                        s_by_rank[r] = s_by_rank[r] or {}
+                        s_by_rank[r][#s_by_rank[r] + 1] = c
+                    end
+                end
+                -- Flush House (3 + 2 of same suit!)
+                if #slist >= 5 then
+                    local s_groups = {}
+                    for r = 14, 2, -1 do
+                        if s_by_rank[r] and #s_by_rank[r] >= 2 then
+                            s_groups[#s_groups + 1] = { r = r, cards = sort_strength(s_by_rank[r], false) }
+                        end
+                    end
+                    table.sort(s_groups, function(a, b)
+                        if #a.cards ~= #b.cards then return #a.cards > #b.cards end
+                        return a.r > b.r
+                    end)
+                    if #s_groups >= 2 and #s_groups[1].cards >= 3 and #s_groups[2].cards >= 2 then
+                        local g1, g2 = s_groups[1].cards, s_groups[2].cards
+                        add_cand({ g1[1], g1[2], g1[3], g2[1], g2[2] })
+                    end
+                end
+                -- Straight Flush (same suit consecutive ranks!)
+                for _, w in ipairs(STRAIGHT_WINDOWS) do
+                    local sf = {}
+                    for _, r in ipairs(w) do
+                        if s_by_rank[r] and #s_by_rank[r] > 0 then
+                            sf[#sf + 1] = sort_strength(s_by_rank[r], false)[1]
+                        end
+                    end
+                    if #sf >= str_min_sf and #sf <= max_select then
+                        add_cand(sf)
+                        break
+                    end
+                end
             end
         end
     end
@@ -1764,7 +1943,11 @@ function Engine.optimize_jokers(best_cards, hand_cards, current_jokers, neutral_
         local seen_sig = {}
         local sorted_nc = {}
         for i, j in ipairs(non_copies) do sorted_nc[i] = j end
-        table.sort(sorted_nc, function(a, b) return target_prio(a) > target_prio(b) end)
+        table.sort(sorted_nc, function(a, b)
+            local pa, pb = target_prio(a), target_prio(b)
+            if pa ~= pb then return pa > pb end
+            return (a.sort_id or 0) < (b.sort_id or 0)
+        end)
         for _, j in ipairs(sorted_nc) do
             if not j.debuff then
                 local k = j.config and j.config.center and j.config.center.key or ""
@@ -1970,7 +2153,11 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
     -- so Flush/Pair/Straight candidates cannot crowd it out of the 5-candidate cap.
     local sorted_val = {}
     for i, c in ipairs(hand_cards) do sorted_val[i] = c end
-    table.sort(sorted_val, function(a, b) return card_hold_value(a, jinfo) > card_hold_value(b, jinfo) end)
+    table.sort(sorted_val, function(a, b)
+        local va, vb = card_hold_value(a, jinfo), card_hold_value(b, jinfo)
+        if va ~= vb then return va > vb end
+        return (a.sort_id or 0) < (b.sort_id or 0)
+    end)
     if bname == "The Serpent" and #sorted_val >= 2 then
         local serp_bonus = (jinfo and (jinfo.has_baron or jinfo.has_mime)) and 0.42 or 0.24
         add_discard_list({ sorted_val[#sorted_val] }, "Serpent +2 hand (disc 1)", serp_bonus)
@@ -1995,6 +2182,24 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
         end
         if kept_n >= 1 and kept_n < #hand_cards then
             add_keep_set(keep_bm, jinfo.has_baron and "Keep Kings/Steel, dig" or "Keep Steel/held, dig")
+        end
+    end
+    -- 0b. Triboulet / Sock & Buskin / Glass Face dig: keep Kings/Queens/Red-Seal Glass Faces for 4-5 card mega-hands!
+    if jinfo and (jinfo.by_key["j_triboulet"] or jinfo.by_key["j_sock_and_buskin"] or jinfo.by_key["j_idol"]) then
+        local keep_tr = {}
+        local kept_t = 0
+        local is_trib = jinfo.by_key["j_triboulet"] ~= nil
+        for _, c in ipairs(hand_cards) do
+            if c.facing ~= "back" and not c.debuff then
+                local r = c.base and c.base.id or 0
+                local eff = c.ability and c.ability.effect
+                local is_t = (is_trib and (r == 13 or r == 12))
+                    or (not is_trib and (r == 11 or r == 12 or r == 13) and (eff == "Glass Card" or c.seal == "Red" or (c.edition and c.edition.polychrome)))
+                if is_t then keep_tr[c] = true; kept_t = kept_t + 1 end
+            end
+        end
+        if kept_t >= 1 and kept_t < #hand_cards then
+            add_keep_set(keep_tr, is_trib and "Keep Kings/Queens (Triboulet!)" or "Keep Glass/Red Faces, dig")
         end
     end
     do
@@ -2033,52 +2238,72 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
         end
     end
 
-    -- 1. Best Flush draw (suit with most cards, 3-4)
-    local best_suit, best_suit_n = nil, 2
-    for _, suit in ipairs(SUITS) do
-        if #by_suit[suit] > best_suit_n and #by_suit[suit] < 5 then
-            best_suit = suit; best_suit_n = #by_suit[suit]
+    -- Build-aware ordering of Flush / Pair-FH / Straight draws so `build_outlook` (cands=1) simulates
+    -- the exact draw this build actually chases (zero extra CPU cost!)
+    local function add_flush_draw()
+        local best_suit, best_suit_n = nil, 2
+        for _, suit in ipairs(SUITS) do
+            if #by_suit[suit] > best_suit_n and #by_suit[suit] < 5 then
+                best_suit = suit; best_suit_n = #by_suit[suit]
+            end
+        end
+        if best_suit then
+            local keep = {}
+            for _, c in ipairs(by_suit[best_suit]) do keep[c] = true end
+            add_keep_set(keep, best_suit .. " flush draw")
         end
     end
-    if best_suit then
-        local keep = {}
-        for _, c in ipairs(by_suit[best_suit]) do keep[c] = true end
-        add_keep_set(keep, best_suit .. " flush draw")
-    end
 
-    -- 2. Best Pair / Trips / Two Pair draw
     local groups = {}
-    for r, list in pairs(by_rank) do
-        if #list >= 2 then groups[#groups + 1] = { rank = r, cards = list } end
+    for r = 14, 2, -1 do
+        local list = by_rank[r]
+        if list and #list >= 2 then groups[#groups + 1] = { rank = r, cards = list } end
     end
     table.sort(groups, function(a, b)
         if #a.cards ~= #b.cards then return #a.cards > #b.cards end
         return a.rank > b.rank
     end)
-    if #groups >= 2 then
-        local keep2 = {}
-        for _, c in ipairs(groups[1].cards) do keep2[c] = true end
-        for _, c in ipairs(groups[2].cards) do keep2[c] = true end
-        add_keep_set(keep2, "Full House draw")
-        local keep1 = {}
-        for _, c in ipairs(groups[1].cards) do keep1[c] = true end
-        add_keep_set(keep1, #groups[1].cards >= 3 and "4oaK/FH draw" or "Dig keeping high pair")
-    elseif #groups == 1 then
-        local keep1 = {}
-        for _, c in ipairs(groups[1].cards) do keep1[c] = true end
-        add_keep_set(keep1, #groups[1].cards >= 3 and "4oaK/FH draw" or "Trips/FH draw")
+    local function add_pair_draws()
+        if #groups >= 2 then
+            local keep2 = {}
+            for _, c in ipairs(groups[1].cards) do keep2[c] = true end
+            for _, c in ipairs(groups[2].cards) do keep2[c] = true end
+            add_keep_set(keep2, "Full House draw")
+            local keep1 = {}
+            for _, c in ipairs(groups[1].cards) do keep1[c] = true end
+            add_keep_set(keep1, #groups[1].cards >= 3 and "4oaK/FH draw" or "Dig keeping high pair")
+        elseif #groups == 1 then
+            local keep1 = {}
+            for _, c in ipairs(groups[1].cards) do keep1[c] = true end
+            add_keep_set(keep1, #groups[1].cards >= 3 and "4oaK/FH draw" or "Trips/FH draw")
+        end
     end
 
-    -- 3. Best 4-card Straight draw
-    for _, w in ipairs(STRAIGHT_WINDOWS) do
-        local keep, matched = {}, 0
-        for _, r in ipairs(w) do
-            if by_rank[r] and #by_rank[r] > 0 then matched = matched + 1; keep[by_rank[r][1]] = true end
+    local function add_straight_draw()
+        for _, w in ipairs(STRAIGHT_WINDOWS) do
+            local keep, matched = {}, 0
+            for _, r in ipairs(w) do
+                if by_rank[r] and #by_rank[r] > 0 then matched = matched + 1; keep[by_rank[r][1]] = true end
+            end
+            if matched == 4 then
+                add_keep_set(keep, "Straight draw")
+                break
+            end
         end
-        if matched == 4 then
-            add_keep_set(keep, "Straight draw")
-            break
-        end
+    end
+
+    local gh = G and G.GAME and G.GAME.hands or {}
+    local lv_str = gh["Straight"] and (gh["Straight"].level or 1) or 1
+    local lv_flu = gh["Flush"] and (gh["Flush"].level or 1) or 1
+    local lv_pair = math.max(gh["Pair"] and (gh["Pair"].level or 1) or 1, gh["Two Pair"] and (gh["Two Pair"].level or 1) or 1, gh["Full House"] and (gh["Full House"].level or 1) or 1)
+    local want_straight_first = (jinfo and (jinfo.has_runner or jinfo.has_shortcut or jinfo.by_key["j_order"])) or (lv_str >= 4 and lv_str > lv_flu and lv_str > lv_pair)
+    local want_pair_first = (jinfo and (jinfo.has_trousers or jinfo.has_square or jinfo.by_key["j_duo"] or jinfo.by_key["j_trio"] or jinfo.by_key["j_family"] or jinfo.by_key["j_half"])) or (lv_pair >= 4 and lv_pair > lv_flu)
+    if want_straight_first then
+        add_straight_draw(); add_pair_draws(); add_flush_draw()
+    elseif want_pair_first then
+        add_pair_draws(); add_flush_draw(); add_straight_draw()
+    else
+        add_flush_draw(); add_pair_draws(); add_straight_draw()
     end
 
     -- 4. Discard-triggered Jokers & Purple Seals (independent checks so synergies never shadow each other!)
@@ -2142,7 +2367,16 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
         if jinfo.has_castle and G.GAME and G.GAME.current_round and G.GAME.current_round.castle_card then
             local csuit = G.GAME.current_round.castle_card.suit
             if csuit and by_suit[csuit] and #by_suit[csuit] > 0 then
-                add_discard_list(by_suit[csuit], "Castle (+" .. (#by_suit[csuit] * 3) .. " Chips)", 0.12 * #by_suit[csuit])
+                local c_disc = {}
+                for _, c in ipairs(by_suit[csuit]) do
+                    local eff = c.ability and c.ability.effect
+                    local keep_it = (c.seal == "Blue" or c.seal == "Red" or eff == "Steel Card" or eff == "Glass Card"
+                        or (jinfo.has_baron and c.base and c.base.id == 13))
+                    if not keep_it then c_disc[#c_disc + 1] = c end
+                end
+                if #c_disc > 0 then
+                    add_discard_list(c_disc, "Castle (+" .. (#c_disc * 3) .. " Chips)", math.min(0.24, 0.06 * #c_disc))
+                end
             end
         end
         if jinfo.has_faceless then
@@ -2155,7 +2389,20 @@ local function generate_discard_candidates(hand_cards, max_discard, jinfo, for_d
             if #faces >= 3 then add_discard_list(faces, "Faceless (+$5)", 0.18) end
         end
         if jinfo.has_trading and du == 0 and #sorted_val >= 1 then
-            add_discard_list({ sorted_val[#sorted_val] }, "Trading Card (+$3)", 0.18)
+            local tc_target = sorted_val[#sorted_val]
+            local tc_label, tc_bonus = "Trading Card (+$3)", 0.18
+            if jinfo.by_key["j_caino"] then
+                for i = #sorted_val, 1, -1 do
+                    local sc = sorted_val[i]
+                    local r = sc.base and sc.base.id or 0
+                    local eff = sc.ability and sc.ability.effect
+                    local keep_sp = (sc.seal == "Red" or sc.seal == "Blue") or (sc.edition and sc.edition.polychrome) or eff == "Steel Card" or eff == "Glass Card"
+                    if r >= 11 and r <= 13 and not keep_sp and sc.facing ~= "back" then
+                        tc_target = sc; tc_label = "Trading+Canio (+1x & +$3!)"; tc_bonus = 0.36; break
+                    end
+                end
+            end
+            add_discard_list({ tc_target }, tc_label, tc_bonus)
         end
         if jinfo.has_yorick and #sorted_val >= 3 then
             local ydisc = {}
@@ -2372,17 +2619,26 @@ local function evaluate_safe_farm(hand_cards, best_play, eval_jokers, jinfo, nee
             end
         end
 
-        -- 1c. Trading Card (first discard, 1 card -> +$3 & thins deck!)
+        -- 1c. Trading Card (first discard, 1 card -> +$3 & thins deck; feeds Canio +1x on plain face!)
         if jinfo.has_trading and discards_used == 0 then
             local win_set = {}
             for _, c in ipairs(best_play.cards) do win_set[c] = true end
-            local weakest = nil
+            local weakest, caino_face = nil, nil
             for _, c in ipairs(hand_cards) do
                 if not win_set[c] and c.facing ~= "back" then
+                    if jinfo.by_key["j_caino"] and c.base and c.base.id >= 11 and c.base.id <= 13 then
+                        local eff = c.ability and c.ability.effect
+                        local keep_sp = (c.seal == "Red" or c.seal == "Blue") or (c.edition and c.edition.polychrome) or eff == "Steel Card" or eff == "Glass Card"
+                        if not keep_sp and (not caino_face or card_hold_value(c, jinfo) < card_hold_value(caino_face, jinfo)) then
+                            caino_face = c
+                        end
+                    end
                     if not weakest or card_hold_value(c, jinfo) < card_hold_value(weakest, jinfo) then weakest = c end
                 end
             end
-            if weakest then
+            if caino_face then
+                try_disc({ caino_face }, 94, "Trading+Canio (+1x & +$3!)", "Destroy plain face to scale Canio before winning", nil)
+            elseif weakest then
                 try_disc({ weakest }, 86, "Trading Card (+$3 & thin!)", "Destroy 1 weak card before winning", nil)
             end
         end
@@ -2447,7 +2703,7 @@ local function evaluate_safe_farm(hand_cards, best_play, eval_jokers, jinfo, nee
         local hp = (G.GAME and G.GAME.current_round and G.GAME.current_round.hands_played) or 0
         local ante = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.ante) or 1
         local win_ante = (G.GAME and tonumber(G.GAME.win_ante)) or 8
-        local still_scaling_run = (Config.goal_mode == "ENDLESS") or (ante < win_ante)
+        local still_scaling_run = Engine.is_endless_mode() or (ante < win_ante)
         local win_set = {}
         for _, c in ipairs(best_play.cards) do win_set[c] = true end
 
@@ -2641,6 +2897,10 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
     local pool_n = #pool
 
     local env_cache = FastSim.make_env(jokers_order, math.max(0, discards_left - 1), neutral, opts.blind)
+    -- Live in-round final-hand modeling for Dusk (2x retrigger) & Acrobat (3x Mult):
+    -- ONLY in live rounds (`not neutral`), never in shop/forward evaluation so we don't over-buy Acrobat!
+    local has_final_joker = (not neutral) and jinfo and (jinfo.by_key["j_dusk"] ~= nil or jinfo.by_key["j_acrobat"] ~= nil) and hands_left >= 2
+    local env_final = has_final_joker and FastSim.make_env(jokers_order, math.max(0, discards_left - 1), neutral, opts.blind, 1) or nil
     -- A hand reached by discarding has one discard fewer left (Banner, Mystic Summit care)
     local env_after = env_cache
     if Config.banner_after == true and jinfo and (jinfo.by_key["j_banner"] or jinfo.by_key["j_mystic_summit"]) and discards_left >= 1 then
@@ -2648,6 +2908,7 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
     end
     local card_cache = {}
     local base, improved = {}, {}
+    local final_base, final_improved = has_final_joker and {} or nil, has_final_joker and {} or nil
 
     -- Own random stream with a fixed number of draws per sample: two lineups evaluated with the same
     -- opts.seed see exactly the same hands and redraws, so their difference is not sampling noise.
@@ -2668,6 +2929,12 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
         local r0 = Engine.find_best_play(hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_cache, card_cache)
         local s0 = r0 and r0.ev or 0
         local s1 = s0
+        local sf0, sf1 = s0, s0
+        if env_final then
+            local rf0 = Engine.find_best_play(hand, jokers_order, true, jinfo, needed, 1, nil, neutral, true, env_final, card_cache)
+            sf0 = rf0 and rf0.ev or s0
+            sf1 = sf0
+        end
         if pool_n > hand_size then
             local cands = generate_discard_candidates(hand, max_discard, jinfo, true)
             -- opts.cands > 1: try the first few discard ideas and keep the best outcome, which lets the
@@ -2682,13 +2949,18 @@ function Engine.build_outlook(jokers_order, jinfo, needed, hands_left, discards_
                 end
                 local r1 = Engine.find_best_play(new_hand, jokers_order, true, jinfo, needed, hands_left, nil, neutral, true, env_after, card_cache)
                 if r1 and r1.ev > s1 then s1 = r1.ev end
+                if env_final then
+                    local rf1 = Engine.find_best_play(new_hand, jokers_order, true, jinfo, needed, 1, nil, neutral, true, env_final, card_cache)
+                    if rf1 and rf1.ev > sf1 then sf1 = rf1.ev end
+                end
             end
         end
         base[k], improved[k] = s0, s1
+        if final_base then final_base[k], final_improved[k] = sf0, sf1 end
         Engine.maybe_yield()
     end
 
-    return { base = base, improved = improved, n = n_samples, needed = needed, memo = {}, memo_frac = {} }
+    return { base = base, improved = improved, final_base = final_base, final_improved = final_improved, n = n_samples, needed = needed, memo = {}, memo_frac = {} }
 end
 
 -- Which sampled hand each simulated round draws: one fixed table per sample count, shared by every
@@ -2722,6 +2994,7 @@ function Engine.outlook_p(o, need, hands, discards)
     if hit then return hit, o.memo_frac[key] end
 
     local base, improved, n = o.base, o.improved, o.n
+    local f_base, f_imp = o.final_base, o.final_improved
     local draws = trial_table(n)
     need = bucket * step
     hands = math.min(hands, TRIAL_HANDS)
@@ -2735,14 +3008,17 @@ function Engine.outlook_p(o, need, hands, discards)
             -- Avoid repeating the exact same sampled hand back-to-back within a trial (approximates deck depletion)
             if i == prev_i and n > 1 then i = (i % n) + 1 end
             prev_i = i
-            local s = base[i]
+            local is_last = (h == hands) and (f_base ~= nil)
+            local b_arr = is_last and f_base or base
+            local i_arr = is_last and f_imp or improved
+            local s = b_arr[i]
             -- discard while this hand is short of the pace needed over the hands that remain
             local pace = rem / (hands - h + 1)
             local tries = 0
             while d > 0 and s < pace and tries < TRIAL_TRIES - 1 do
                 d = d - 1
                 tries = tries + 1
-                local s2 = improved[(tries == 1) and i or draws[at + 1 + tries]]
+                local s2 = i_arr[(tries == 1) and i or draws[at + 1 + tries]]
                 if s2 > s then s = s2 end
             end
             rem = rem - s
@@ -2889,14 +3165,15 @@ function Engine.plan_eye(hand_cards, jokers_order, jinfo, needed, hands_left, di
     for open_name, play in pairs(now) do
         -- Simulate remaining hands forbidding `open_name` (and each subsequent played type!)
         local wins, total_sum = 0, 0
-        for s = 1, n do
+                for s = 1, n do
             local used = { [open_name] = true }
             local score = play.res.ev
             for h = 1, rem_h do
                 local smp = samples[((s + h - 1) % n) + 1]
                 local bh_name, bh_ev = nil, 0
-                for tn, tv in pairs(smp) do
-                    if not used[tn] and tv > bh_ev then bh_name, bh_ev = tn, tv end
+                for _, tn in ipairs({ "Flush Five", "Flush House", "Five of a Kind", "Straight Flush", "Four of a Kind", "Full House", "Flush", "Straight", "Three of a Kind", "Two Pair", "Pair", "High Card" }) do
+                    local tv = smp[tn]
+                    if tv and not used[tn] and tv > bh_ev then bh_name, bh_ev = tn, tv end
                 end
                 if bh_name then
                     used[bh_name] = true
@@ -3189,10 +3466,13 @@ function Engine.evaluate_dig_play(hand_cards, best_play, jokers_order, jinfo, ne
 
     local SAMPLES = FastSim and 20 or 8
     local env_cache = FastSim and FastSim.make_env(jokers_order, nil, false) or nil
+    -- Model next hand's exact hands_left (unlocks Dusk 2x & Acrobat 3x when hands_left - 1 == 1!)
+    local next_env = (FastSim and (hands_left - 1 == 1) and jinfo and (jinfo.by_key["j_dusk"] or jinfo.by_key["j_acrobat"]))
+        and FastSim.make_env(jokers_order, nil, false, nil, 1) or env_cache
     local card_cache = {}
     local best_dig = nil
     local min_dig_cards = (blind_name == "The Serpent") and 1 or 3
-    for idx = 1, math.min(#candidates, 2) do
+    for idx = 1, math.min(#candidates, 4) do
         local cand = candidates[idx]
         if #cand.discards >= min_dig_cards then
             local cand_has_fd = false
@@ -3229,7 +3509,7 @@ function Engine.evaluate_dig_play(hand_cards, best_play, jokers_order, jinfo, ne
                             drawn = drawn + 1
                         end
                     end
-                    local next_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, rem_needed, hands_left - 1, nil, false, true, env_cache, card_cache)
+                    local next_res = Engine.find_best_play(sim_hand, jokers_order, true, jinfo, rem_needed, hands_left - 1, nil, false, true, next_env, card_cache)
                     total_next_ev = total_next_ev + (next_res and next_res.ev or 0)
                     if next_res and next_res.min >= rem_needed then wins = wins + 1 end
                 end
@@ -3305,6 +3585,7 @@ function Engine.analyze()
     -- 4. Evaluate discards if needed (40-60 FastSim samples + multi-discard hypergeometric expectimax!)
     local beats_blind = needed > 0 and best_play.min >= needed
     local mouth_tip = nil
+    local mouth_lock_p = nil
     do
         local bl = G.GAME and G.GAME.blind
         if bl and not bl.disabled and bl.name == "The Mouth" and not bl.only_hand and not beats_blind and hands_left >= 2
@@ -3313,8 +3594,9 @@ function Engine.analyze()
             if plan then
                 local cur = plan[best_play.hand_name]
                 local best_name, best_entry = nil, nil
-                for name, e in pairs(plan) do
-                    if not best_entry or e.value > best_entry.value then best_name, best_entry = name, e end
+                for _, name in ipairs({ "Flush Five", "Flush House", "Five of a Kind", "Straight Flush", "Four of a Kind", "Full House", "Flush", "Straight", "Three of a Kind", "Two Pair", "Pair", "High Card" }) do
+                    local e = plan[name]
+                    if e and (not best_entry or e.value > best_entry.value) then best_name, best_entry = name, e end
                 end
                 if best_entry and best_name ~= best_play.hand_name and best_entry.value >= ((cur and cur.value) or 0) + 0.05 then
                     mouth_tip = string.format("The Mouth: lock in %s (~%d%% to clear, vs ~%d%% opening with %s)", best_name,
@@ -3328,6 +3610,11 @@ function Engine.analyze()
                     best_play = res
                     card_opt = nil
                 end
+                -- True clear probability if we PLAY now on Hand 1 of The Mouth (locking the round to best_play.hand_name!)
+                -- so evaluate_discards knows to discard for a Straight/Flush instead of locking Two Pair!
+                if plan[best_play.hand_name] then
+                    mouth_lock_p = plan[best_play.hand_name].p
+                end
             end
         elseif bl and not bl.disabled and bl.name == "The Eye" and not beats_blind and hands_left >= 2
             and Config.eye_plan ~= false and not best_play.has_face_down then
@@ -3335,8 +3622,9 @@ function Engine.analyze()
             if plan then
                 local cur = plan[best_play.hand_name]
                 local best_name, best_entry = nil, nil
-                for name, e in pairs(plan) do
-                    if not best_entry or e.value > best_entry.value then best_name, best_entry = name, e end
+                for _, name in ipairs({ "Flush Five", "Flush House", "Five of a Kind", "Straight Flush", "Four of a Kind", "Full House", "Flush", "Straight", "Three of a Kind", "Two Pair", "Pair", "High Card" }) do
+                    local e = plan[name]
+                    if e and (not best_entry or e.value > best_entry.value) then best_name, best_entry = name, e end
                 end
                 if best_entry and best_name ~= best_play.hand_name and best_entry.value >= ((cur and cur.value) or 0) + 0.06 then
                     mouth_tip = string.format("The Eye: play %s first (~%d%% to clear, saving other types)", best_name,
@@ -3358,6 +3646,9 @@ function Engine.analyze()
     if not beats_blind and hands_left >= 2 and Config.round_solver ~= false then
         outlook = Engine.build_outlook(eval_jokers, jinfo, needed, hands_left, discards_left)
         if outlook then play_p = Engine.outlook_p(outlook, needed - best_play.ev, hands_left - 1, discards_left) end
+        if mouth_lock_p ~= nil and play_p ~= nil then
+            play_p = math.min(play_p, mouth_lock_p)
+        end
     end
     if not beats_blind and discards_left > 0 then
         best_discard = Engine.evaluate_discards(hand_cards, best_play, eval_jokers, jinfo, needed, hands_left, discards_left, outlook)

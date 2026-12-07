@@ -298,9 +298,18 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
     local stake = (G and G.GAME and tonumber(G.GAME.stake)) or 1
     local is_anaglyph = (deck_name == "Anaglyph Deck")
     local is_painted = (deck_name == "Painted Deck")
-    -- Only multiply Double Tag payoff for S-tier stackable tags; don't waste stacked Double Tags on junk!
+    local is_endless_t = prof.is_endless == true
+    -- Only multiply Double Tag payoff for S-tier stackable tags; on Anaglyph Endless with >=2 Double Tags,
+    -- HOLD them for god-tier Negative/Voucher/Ethereal/Economy tags instead of wasting on Charm/Foil/Handy!
+    local ANAGLYPH_ENDLESS_GOD_TAGS = {
+        tag_negative = true, tag_voucher = true, tag_ethereal = true, tag_economy = true,
+    }
     local good_stack = ANAGLYPH_CASHOUT_TAGS[tag_key] == true
-    local mult = good_stack and (1 + math.min(3, double_tags) * 0.75) or 1
+    if is_anaglyph and is_endless_t and ante >= 6 and double_tags >= 2 then
+        good_stack = ANAGLYPH_ENDLESS_GOD_TAGS[tag_key] == true
+        if tag_key == "tag_economy" and dollars < 32 then good_stack = false end
+    end
+    local mult = good_stack and (1 + math.min(4, double_tags) * 0.80) or 1
 
     local val = 0
     local note = ""
@@ -310,10 +319,11 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         val = (ante <= 2 and 78 or (ante <= 4 and 54 or 38)) * mult
         note = "+$25 after Boss!"
     elseif tag_key == "tag_negative" then
-        -- Free Negative Joker (+1 Joker slot! Extra huge on Painted Deck & Anaglyph!)
+        -- Free Negative Joker (+1 Joker slot! Extra huge on Painted Deck & Anaglyph Endless!)
         val = (ante >= 2 and 66 or 58) * mult
         if free_slots <= 0 then val = val + 12 end
         if is_painted then val = val + 16 end
+        if is_anaglyph and is_endless_t and double_tags >= 2 then val = val + 38 end
         note = "Free Negative Joker (+1 slot!)"
     elseif tag_key == "tag_polychrome" then
         val = ((ante <= 3 and 52 or 34) + (free_slots > 0 and 8 or -16)) * mult
@@ -427,9 +437,10 @@ local function evaluate_tag(tag_key, blind_type, prof, boss_key, boss_threat, do
         note = note .. " (saves Double Tag!)"
     end
 
-    -- Gold/Orange Stake: Joker-generating tags can roll Rental/Perishable, making them much riskier!
+    -- Gold/Orange Stake: Joker-generating tags can roll Rental/Perishable, making them slightly riskier,
+    -- but keep Ante 1 Small Blind skip viable since Small Blind pays $0!
     if stake >= 7 and (tag_key == "tag_rare" or tag_key == "tag_uncommon" or tag_key == "tag_polychrome" or tag_key == "tag_holo" or tag_key == "tag_foil") then
-        val = val - 14
+        val = val - 10
     end
 
     -- Throwback Joker: +0.25x Mult per skip!
@@ -470,9 +481,15 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     -- In Endless Mode (Ante 9+) with Retcon & Baron/Mime: NEVER reroll away from The Serpent
     -- (discard 1 -> draw 3 = 14+ Steel Kings in hand!), and reroll aggressively out of hard bosses!
     local cfg = Engine.get_config and Engine.get_config() or {}
-    local is_endless = (cfg.goal_mode == "ENDLESS")
+    local is_endless = (Engine.is_endless_mode and Engine.is_endless_mode()) or (cfg.goal_mode == "ENDLESS")
     local has_retcon = G.GAME.used_vouchers and G.GAME.used_vouchers["v_retcon"]
     local serpent_exploit = is_endless and boss_key == "bl_serpent" and (prof.jinfo.has_baron or prof.jinfo.has_mime)
+    -- In Endless with Retcon + $20+, actively reroll hard counter bosses (The Plant for face builds, The Psychic
+    -- for Baron High Card!) while preserving The Serpent for Baron/Mime mega-hands!
+    local endless_hard_counter = is_endless and has_retcon and dollars >= 20 and (
+        (boss_key == "bl_plant" and (prof.jinfo.has_baron or prof.jinfo.by_key["j_triboulet"] or prof.jinfo.by_key["j_photograph"] or prof.jinfo.by_key["j_sock_and_buskin"] or prof.jinfo.has_pareidolia))
+        or (boss_key == "bl_psychic" and (prof.jinfo.has_baron or prof.jinfo.has_mime) and prof.primary_hand == "High Card")
+    )
     local reroll_p_thresh = (has_retcon and is_endless and ante >= 9 and dollars >= 30) and 0.80
         or (has_retcon and 0.65 or 0.55)
     if boss_clear_p ~= nil and not has_chicot then
@@ -480,7 +497,7 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         if serpent_exploit then
             boss_threat = "LOW"
             boss_note = string.format("THE SERPENT + Baron/Mime! Discard 1 -> draw 3 for mega hand! (~%d%% base)", pct)
-        elseif boss_clear_p < reroll_p_thresh then
+        elseif endless_hard_counter or boss_clear_p < reroll_p_thresh then
             boss_threat = "DANGER"
             boss_note = string.format("~%d%% to clear %s (%s)", pct, boss_name, boss_note)
         elseif boss_threat == "LOW" then
@@ -620,10 +637,20 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     -- Black Deck (-1 hand): early shops & tempo are critical; avoid skipping in Antes 1-3 unless
     -- Investment, Boss, or Ante 1 Small Blind Holo/Foil (instant scoring solves Black Deck Ante 1-2!)
     local hands_per_rd = (G.GAME and G.GAME.round_resets and G.GAME.round_resets.hands) or 4
+    local stake = (G.GAME and tonumber(G.GAME.stake)) or 1
     local black_ok_tag = (tag_key == "tag_investment" or tag_key == "tag_boss"
         or (ante == 1 and blind_type == "Small" and (tag_key == "tag_holo" or tag_key == "tag_foil")))
     if hands_per_rd <= 3 and ante <= 3 and not black_ok_tag then
         play_value = play_value + 12
+    end
+    -- Orange/Gold Stake (Ante 2+): Joker skip tags can roll Rental/Perishable/Eternal junk, and every
+    -- skipped blind throws away +$5 interest + shop rerolls + scaling! Keep Ante 1 Small Blind skips open
+    -- ($0 reward) and preserve high-upside Investment/Boss/Ethereal/Polychrome/Charm tags, while discouraging
+    -- low-value Ante 2+ skips (Standard/Buffoon/Foil/Holo/Coupon/etc.).
+    local gold_ok_tag = (tag_key == "tag_investment" or tag_key == "tag_boss" or tag_key == "tag_polychrome"
+        or tag_key == "tag_ethereal" or tag_key == "tag_charm")
+    if stake >= 7 and ante >= 2 and not gold_ok_tag then
+        play_value = play_value + 14
     end
 
     -- Yellow Deck starts at $14 (already earning $2/rd interest!): Ante 1 Small Blind is worth playing
@@ -653,8 +680,14 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
     -- especially on Big Blind (no more shops before facing the Boss!).
     if boss_clear_p ~= nil and tag_key ~= "tag_boss" then
         local helps_boss_directly = (tag_key == "tag_juggle" and (boss_key == "bl_manacle" or boss_key == "bl_wall" or boss_key == "bl_final_vessel"))
+        local immediate_pack_or_lv = (tag_key == "tag_charm" or tag_key == "tag_ethereal" or tag_key == "tag_meteor"
+            or tag_key == "tag_buffoon" or tag_key == "tag_orbital")
         if not helps_boss_directly then
-            if blind_type == "Big" and boss_clear_p < 0.78 then
+            if blind_type == "Big" and boss_clear_p < 0.65 and not immediate_pack_or_lv then
+                -- Post-Boss tags (Economy/Handy/Garbage/Investment/Voucher/Negative/Rare/Coupon) give ZERO
+                -- power against the lethal Boss immediately ahead — never skip Big Blind to die rich!
+                play_value = play_value + 150
+            elseif blind_type == "Big" and boss_clear_p < 0.78 then
                 play_value = play_value + (0.78 - boss_clear_p) * 85
             elseif blind_type == "Small" and boss_clear_p < 0.65 then
                 -- Ante 1 Small Blind still gets Big Blind + shop before Boss, so soften gate for Investment/Cash
@@ -674,11 +707,11 @@ function BlindAdvisor.analyze(Engine, PackAdvisor)
         play_value = play_value - perishable_n * 4
     end
 
-    -- Endless mode values Negative / Voucher / Double / Ethereal higher — ONCE stabilized (Ante 4+ and safe
-    -- for the Boss, or cashing stacked Double Tags on Negative Tag!), so we never throw Ante 1-3 survival!
+    -- Endless mode values Negative / Voucher / Double / Ethereal higher — ONCE stabilized (Ante 6+ and safe
+    -- for the Boss, or cashing stacked Double Tags on Negative Tag!), so we never throw Ante 1-5 survival!
     if is_endless and (tag_key == "tag_negative" or tag_key == "tag_voucher" or tag_key == "tag_double" or tag_key == "tag_ethereal") then
-        local safe_endless_skip = (ante >= 4 and (not boss_clear_p or boss_clear_p >= 0.78))
-            or (tag_key == "tag_negative" and double_tags >= 2)
+        local safe_endless_skip = (ante >= 6 and (not boss_clear_p or boss_clear_p >= 0.80))
+            or (tag_key == "tag_negative" and double_tags >= 2 and (not boss_clear_p or boss_clear_p >= 0.72))
         if safe_endless_skip then
             tag_val = tag_val + ((tag_key == "tag_negative" or tag_key == "tag_voucher") and 16 or 12)
         end

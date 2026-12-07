@@ -20,10 +20,11 @@ An in-game Steamodded advisor for **Balatro**. It recommends what to play and di
 - **Ante 8 Win vs Endless Mode & calculator toggle:** **`[M]`** switches strategy mode, **`[P]`** toggles the live score preview (`DVPreview`), and everything is configurable in **Mods → Balatro Advisor → Config**.
 - **Deck-aware across all 15 vanilla decks & all 8 stakes.** Inspects actual deck composition (suits, faces, ranks, enhancements, seals, slot/hand limits, interest rules, ante scaling) and stake modifiers (Eternal, Perishable, Rental, 2-discard scaling) so Ghost, Plasma, Abandoned, Checkered, Painted, Black, Green, Nebula, Magic, Zodiac, Anaglyph, Erratic, and higher-stake runs all get tailored shop, pack, consumable, and skip advice.
 - **Actionable Boss & scaling protection:** recommends selling `Luchador` against lethal Bosses or weakest Joker on `Verdant Leaf` right from the hand HUD, enforces `Cerulean Bell` forced selection on consumables, protects `Ride the Bus` and `Obelisk` across multi-hand plays, and supports `[1]` preselect + `[Space]` confirm across every screen.
-- **Endless & Record-Breaking Engine (v4.0.0):**
-  - **Exact Multi-Copy AM-GM Joker Ordering:** solves optimal copy splits across 1–6+ `Blueprint`/`Brainstorm` copies on 6–15+ Joker boards (e.g., `Baron+Mime`, `Triboulet/Idol+Sock/Dusk`, `Photo+Chad` — up to `3,325x` higher score on multi-copy boards) with `naneinf` / `1e12+` numeric safety.
-  - **Exponential Archetype Synergy Matrix & Endless Shop Brain:** pairwise combo scoring (`Baron+Mime`, `Photo+Chad`, `Triboulet/Idol+Sock/Dusk`, `Bloodstone+Oops`, `Perkeo+BP/Observatory`, `Midas+Vampire/Ticket`, `DNA+Hologram`, `Showman`), continuous log-score ceiling, flat-to-exponential Endless pivot, dynamic rich-cash reroll scaling, and `Retcon` + `The Serpent` protection.
-  - **Active Mechanics & Deep Deck-Fixing:** `Invisible Joker` pre-pop weak-Joker selling, `Perkeo` tray hygiene, active `Campfire` fuel & `Ceremonial Dagger` fodder, Hand-1 `DNA+BP` hand-size expansion, universal `Burnt`/`Mail-In`/`Mime`/`Reserved Parking` BP micro, deep `Hanged Man` thinning below 30 cards (down to 14), Secret Hand (`Flush Five` / `5oaK` / `Flush House`) scaling, held-card `Cryptid` targeting, and stacked multi-Cryptid burst chains.
+- **Endless, Gold Stake & Multi-Deck Intelligence (v5.0.0):**
+  - **Auto-Endless Record Engine (`Engine.is_endless_mode()`):** automatically activates full Endless Mode the instant Ante 8 is won (no manual config toggle required), with gated `endless_ready` progression so Antes 1–6 stay rock-solid while Antes 7–16 pivot cleanly out of bounded linear xMults/flats into exponential cores (`Baron+Mime`, `Triboulet/Idol/Photo+Chad+Sock+Dusk`, `Blueprint`/`Brainstorm`), stop late `Hologram` Standard-Pack deck bloat, upgrade cheap enhancements into `Steel`/`Glass` on Red Seal Kings/Faces, protect `The Serpent` while rerolling `The Plant`/`The Psychic` with `Retcon`, and snipe `Negative` tags with stacked Anaglyph Double Tags.
+  - **Combat Solver, Determinism & Boss Mastery:** deterministic tie-breaking across all modules; multi-hand non-winning tactical scoring (`Card Sharp` repeatable unlock, permanent scaling/cash triggers, `Glass`/`Steel`/`Blue Seal` conservation); live final-hand `Dusk`/`Acrobat` modeling; explicit `Blackboard` 3x red-clearing, `Half Joker`, `Flush House`, and `Straight Flush` candidates in `ultra_fast` mode; build-aware discard candidate ordering; `The Mouth` Hand-1 discard lock-in fix; `Castle` Baron-King/Steel protection; `Trading Card + Canio` & `Hanged Man + Canio` face-card feeding; `FastSim` forward `Mystic Summit` modeling; and `Death + Enhancement` + 12x `Cryptid` consumable bursts.
+  - **Gold Stake & Hard-Deck Economy Overhaul:** `$25` interest sprint with survival exemptions, Perishable forward-projection fix & high-stake xMult pivot relaxation, Rental xMult/copy carry exemption & safe `sell_alerts` carry protection, Eternal zero-score trap rejection, Negative-Joker `SWAP` slot guard, Black Deck Ante 1 survival guards, anti-hijack single-hand Planet profiling, Suit-Tarot Boss-debuff protection, and Big Blind lethal-Boss skip gating.
+  - **Exact Multi-Copy AM-GM Joker Ordering:** solves optimal copy splits across 1–6+ `Blueprint`/`Brainstorm` copies on 6–15+ Joker boards (up to `3,325x` higher score) with `naneinf` / `1e15+` numeric safety, plus `Invisible Joker` pre-pop weak-Joker selling, `Perkeo` tray hygiene, active `Campfire` / `Ceremonial Dagger` mechanics, Hand-1 `DNA+BP` expansion, and deep `Hanged Man` deck-fixing.
 - **No stutter, optional 1-key confirmation.** Analysis runs in slices of `2.5 ms` per frame; `[1]` preselects the recommendation and `[Space]` confirms it (can be toggled off in **Mods → Balatro Advisor → Config**).
 
 ### How good is it?
@@ -42,23 +43,26 @@ Measured with the autopilot harness in [`harness/`](harness/README.md), which pl
 
 - **All 15 Vanilla Decks (White Stake, exact paired seeds `ADV2001..2010`, 150 runs) & 20-run/deck validation (`ADV2001..2020`, 300 runs, 0 errors):**
 
-| Version | All 15 Decks Paired (`150` runs) | All 15 Decks 20/deck (`300` runs) | Ghost Deck (paired) | Red / Blue / Yellow / Abandoned (paired) |
+| Version | All 15 Decks Paired (`150` runs) | All 15 Decks 20/deck (`300` runs) | Black Deck (paired) | 100% (10/10) Decks (paired) |
 |---|---|---|---|---|
-| v3.1.0 | 74.0% (111/150, 21.4b) | — | 40% (16.5b) | 70% / 80% / 80% / 100% |
-| **v3.2.0** | **82.7% (124/150, 22.2b)** | **73.7% (221/300, 0 errors)** | **90% (23.3b)** | **100% / 100% / 100% / 100%** |
-| **v4.0.0** | **81.3% (122/150, 22.2b)** | — | **90% (23.3b)** | **100% / 100% / 90% / 80%** (Painted 100%, Nebula 90%) |
+| v3.1.0 | 74.0% (111/150, 21.4b) | — | 30% | Abandoned |
+| v3.2.0 | 82.7% (124/150, 22.2b) | 73.7% (221/300, 0 errors) | 40% | Red, Blue, Yellow, Abandoned |
+| v4.0.0 | 81.3% (122/150, 22.2b) | — | 40% (`avgA 6.10`) | Red, Blue, Painted |
+| **v5.0.0** | **85.3% (128/150, medBH 104.2K, 0.052% FastSim mismatch)** | — | **90% (`avgA 7.80`, +50 pts!)** | **Blue, Abandoned, Checkered** (6 more at 90%!) |
 
-- **Endless & Peak-Score Paired Benchmarks (`goal_mode = "ENDLESS"`, exact paired seeds `ADV4001..4020`, 80 runs across 4 decks, 0 errors, 0.06% FastSim mismatch):**
+- **v5.0.0 vs v4.0.0 Strict Unseen Held-Out Benchmarks (100% fresh seeds never used during tuning, 0 errors, 0 stuck):**
 
-| Deck (20 runs, White Stake) | v3.3.0 Baseline (Wins / Max / >=1B / >=1T) | **v4.0.0** (Wins / Max / >=1B / >=1T) | Geo-Mean Peak Hand |
-|---|---|---|---|
-| **Plasma Deck** | 14/20 / 4.93B / 2 / 0 | **14/20 / 39.6T (`3.96e13`) / 6 / 2** | **10.25x (+1.01 log10)** |
-| **Ghost Deck** | 15/20 / 322M / 0 / 0 | **18/20 (90%) / 73.1M (med 1.40M) / 0 / 0** | **1.21x (+0.08 log10)** |
-| **Anaglyph Deck** | 11/20 / 155M / 0 / 0 | **14/20 (70%, +3.2b) / 196M / 0 / 0** | **3.06x (+0.49 log10)** |
-| **Red Deck** | 17/20 / 73.5M / 0 / 0 | **14/20 / 829M (Ante 13) / 0 / 0** | 0.80x |
-| **Combined (80 runs)** | 57/80 (71.3%) / max 4.93B / 2 >=1B / 0 >=1T | **60/80 (75.0%) / max 39.6T / 6 >=1B / 2 >=1T** | **Up to 10.25x geo / 8,032x peak** |
-
-- **Higher-Stake Ladder (`Red Deck`, paired `ADV3001..3010`, plus 30-run Gold Stake):** every hard stake from Green (S3) through Gold (S8) improved in both win rate and blinds passed (Green 30% → **40%**, Black 10% → **20%**, Blue 20% → **30%**, Purple 10% → **20%**, Orange 10% → **20%**, Gold30 3.3% → **6.7%**, Checkered Gold **20%**), with **0 errors** and **0.0%** FastSim range mismatches.
+| Unseen Held-Out Suite | Seeds | v4.0.0 Baseline | **v5.0.0** | Delta |
+|---|---|---|---|---|
+| **Red Deck White Stake** | `ADV8501..8540` (40) | `77.5%` (31/40), `>=1M: 1`, max `1.48M` | **`85.0%` (34/40), `>=1M: 4`, max `2.47M`** | **+7.5 pts WR, 4x >=1M** |
+| **Black Deck White Stake** | `ADV8601..8630` (30) | `53.3%`, `avgA 6.30`, `18.0b`, med `43.7K` | **`53.3%`, `avgA 6.93`, `20.1b`, med `58.6K`** | **+0.63 Ante, +2.1b, +34% medBH** |
+| **Red Deck Gold Stake (S8)** | `ADV9001..9030` (30) | `0.0%` (0/30), `avgA 3.80` | **`3.3%` (1/30), `avgA 3.80`, `0.0%` mismatch** *(4/60 = 6.7% combined vs 0/60 v4!)* | **+6.7 pts combined** |
+| **Yellow Deck Gold Stake (S8)** | `ADV9101..9120` (20) | `avgA 4.30`, `11.2b`, med `9.9K`, max `443K` | **`avgA 4.40`, `11.7b`, med `12.7K`, max `751K`** | **+28% medBH, +70% maxBH** |
+| **Plasma Endless** | `ADV5001..5020` (20) | `75%` (15/20), `avgA 8.90`, `>=1B: 2`, max `7.27T` | **`80%` (16/20), `avgA 9.75`, `>=1B: 3`, max `3.70e15` (3.70 Quadrillion!)** | **+5 pts, +0.85 Ante, 509x maxBH** |
+| **Anaglyph Endless (EM)** | `ADV5001..5020` (20) | `80%` (16/20), `avgA 9.55`, max `11.0T` | **`85%` (17/20), `avgA 9.70`, max `14.57T` (`1.46e13`)** | **+5 pts, +33% maxBH** |
+| **Red Endless** | `ADV5001..5020` (20) | `70%` (14/20), `avgA 7.95`, med `156K`, max `25.4M` | **`75%` (15/20), `avgA 8.75`, med `437K`, max `120.3M`** | **+5 pts, +0.80 Ante, 2.8x medBH** |
+| **Ghost Endless** | `ADV5001..5020` (20) | `75%` (15/20), `avgA 8.90`, med `139K`, `>=1M: 7` | **`75%` (15/20), `avgA 9.00`, med `738K`, `>=1M: 9`** | **5.3x medBH, 0.0% mismatch** |
+| **Endless Paired (`ADV4001..4020`)** | 4 decks (80 runs) | Red `70%` / Ana `70%` (max `196M`) / Plasma `70%` / Painted `60%` | **Red `95%` (`2.17M` med) / Ana `90%` (`124.1B` max!) / Plasma `80%` (`3.05M` med) / Painted `75%`** | **+10 to +25 pts across all 4 decks** |
 
 Following the advisor is not a guaranteed win, and these numbers are for an autopilot that plays every recommendation blindly.
 

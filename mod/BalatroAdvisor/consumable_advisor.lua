@@ -304,7 +304,10 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         if c.base and c.base.suit and counts[c.base.suit] then counts[c.base.suit] = counts[c.base.suit] + 1 end
                     end
                     local dom_suit, dom_n = "Spades", -1
-                    for s, n in pairs(counts) do if n > dom_n then dom_suit = s; dom_n = n end end
+                    for _, s in ipairs({ "Spades", "Hearts", "Clubs", "Diamonds" }) do
+                        local n = counts[s] or 0
+                        if n > dom_n then dom_suit = s; dom_n = n end
+                    end
                     local target = nil
                     for _, c in ipairs(visible_hand) do
                         if c.base and c.base.suit ~= dom_suit and not (c.ability and c.ability.effect == "Wild Card") then
@@ -405,7 +408,10 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                         cands[#cands + 1] = { card = c, nr = nr, prio = prio }
                     end
                 end
-                table.sort(cands, function(a, b) return a.prio > b.prio end)
+                table.sort(cands, function(a, b)
+                    if a.prio ~= b.prio then return a.prio > b.prio end
+                    return (a.card.sort_id or 0) < (b.card.sort_id or 0)
+                end)
                 if #cands >= 1 then
                     local r1 = patch_and_eval({ { card = cands[1].card, rank_id = cands[1].nr } })
                     consider(cons, { cands[1].card }, r1, 2, "Rank +1", false)
@@ -430,7 +436,11 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                     if c.edition then s = s + (c.edition.polychrome and 60 or (c.edition.holo and 30 or 20)) end
                     return s
                 end
-                table.sort(ranked, function(a, b) return cv(a) > cv(b) end)
+                table.sort(ranked, function(a, b)
+                    local ca, cb = cv(a), cv(b)
+                    if ca ~= cb then return ca > cb end
+                    return (a.sort_id or 0) < (b.sort_id or 0)
+                end)
                 local vic = ranked[#ranked]
                 for i = 1, math.min(2, #ranked - 1) do
                     local src = ranked[i]
@@ -574,7 +584,8 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             table.sort(cryptids, function(a, b)
                 local na = (a.edition and a.edition.negative) and 1 or 0
                 local nb = (b.edition and b.edition.negative) and 1 or 0
-                return na > nb
+                if na ~= nb then return na > nb end
+                return (a.sort_id or 0) < (b.sort_id or 0)
             end)
             local best_ct = nil
             local best_cs = -1
@@ -588,7 +599,7 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
             end
             if best_ct then
                 -- Keep 1 Cryptid if Perkeo is owned AND we can beat the blind with (N-1) Cryptids!
-                local max_fire = math.min(6, #cryptids)
+                local max_fire = math.min(12, #cryptids)
                 local sim_hand = {}
                 for i, hc in ipairs(hand_cards) do sim_hand[i] = hc end
                 local mt = getmetatable(best_ct)
@@ -689,6 +700,38 @@ function ConsumableAdvisor.analyze(Engine, hand_cards, current_jokers, base_play
                             }
                             break
                         end
+                    end
+                end
+            end
+        end
+
+        -- Test Death + Enhancement combo (copy strongest card + Glass/Steel it to win a Boss / Endless wall!)
+        if not combo_win and #enh_entries >= 1 and #visible_hand >= 2 then
+            local death_cons = nil
+            for _, cons in ipairs(G.consumeables.cards) do
+                if not cons.debuff and cons.facing ~= "back" and cons_key(cons) == "c_death" then death_cons = cons; break end
+            end
+            if death_cons then
+                local ee = enh_entries[1]
+                local ranked_d = {}
+                for i, c in ipairs(visible_hand) do ranked_d[i] = c end
+                table.sort(ranked_d, function(a, b)
+                    local sa = (a.seal == "Red" and 55 or 0) + ((a.edition and a.edition.polychrome) and 40 or 0) + (a.base and a.base.nominal or 0)
+                    local sb = (b.seal == "Red" and 55 or 0) + ((b.edition and b.edition.polychrome) and 40 or 0) + (b.base and b.base.nominal or 0)
+                    if sa ~= sb then return sa > sb end
+                    return (a.sort_id or 0) < (b.sort_id or 0)
+                end)
+                local src, vic = ranked_d[1], ranked_d[#ranked_d]
+                if src and vic and src ~= vic and ee.target ~= vic then
+                    -- Apply Enhancement first if targeting src (then Death copies the enhanced card!), else Death first
+                    local r = patch_and_eval({ { card = ee.target, enh = ee.spec.enh }, { card = vic, copy_from = src } })
+                    if r and r.min >= needed then
+                        combo_win = {
+                            first = (ee.target == src) and { cons = ee.cons, key = cons_key(ee.cons), name = ee.name, targets = { ee.target } }
+                                or { cons = death_cons, key = "c_death", name = cons_name(death_cons), targets = { vic, src } },
+                            second_name = (ee.target == src) and cons_name(death_cons) or ee.name,
+                            score = r,
+                        }
                     end
                 end
             end

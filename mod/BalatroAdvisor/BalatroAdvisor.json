@@ -5,5 +5,5 @@
   "description": "In-game Balatro advisor: its own tested scoring engine, play and discard advice by chance of clearing the blind, shop advice by chance of clearing the coming Bosses, deck-building consumable use, Joker ordering, packs, tags and Boss Blinds.",
   "prefix": "advisor",
   "main_file": "main.lua",
-  "version": "4.0.0"
+  "version": "5.0.0"
 }

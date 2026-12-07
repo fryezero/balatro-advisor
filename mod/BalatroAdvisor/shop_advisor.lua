@@ -93,6 +93,8 @@ local STRATEGIC_JOKERS = {
     j_bootstraps     = { cat = "mult",  base = 48, note = "+2 Mult per $5 held" },
     j_erosion        = { cat = "mult",  base = 40, note = "+4 Mult per missing card" },
     j_abstract       = { cat = "mult",  base = 36, note = "+3 Mult per Joker" },
+    j_mystic_summit  = { cat = "mult",  base = 34, note = "+15 Mult at 0 discards" },
+    j_half           = { cat = "mult",  base = 36, note = "+20 Mult on <=3 cards" },
 
     j_wee            = { cat = "chips", base = 66, note = "Scales +8 Chips per 2" },
     j_runner         = { cat = "chips", base = 62, note = "Scales +15 Chips/Straight" },
@@ -202,6 +204,17 @@ local ENDLESS_HYPER_ECON = {
     j_rocket = true, j_cloud_9 = true, j_chaos = true,
 }
 
+-- Linear / bounded xMult Jokers (2x-8x) that become ceiling caps in Endless Ante 8+ once an exponential
+-- retrigger/copy core (Baron+Mime, Photo+Chad+Sock, Triboulet/Idol+Sock+BP) is online!
+local LINEAR_XMULT_CAP = {
+    j_duo = true, j_trio = true, j_family = true, j_order = true, j_tribe = true,
+    j_card_sharp = true, j_blackboard = true, j_drivers_license = true, j_ramen = true,
+    j_cavendish = true, j_acrobat = true, j_throwback = true, j_baseball = true,
+    j_loyalty_card = true, j_seeing_double = true, j_flower_pot = true, j_steel_joker = true,
+    j_glass = true, j_lucky_cat = true, j_hologram = true, j_constellation = true,
+    j_obelisk = true, j_vampire = true, j_campfire = true,
+}
+
 -- Pure flat +Chips / +Mult Jokers that become obsolete (<5% ceiling) in Endless Ante 7+ once xMult + Planets dominate
 local FLAT_LINEAR_JOKERS = {
     j_joker = true, j_jolly = true, j_zany = true, j_mad = true, j_crazy = true, j_droll = true,
@@ -272,7 +285,8 @@ local function combo_synergy_bonus(key, jinfo, env_meta, is_owned)
         elseif key == "j_baron" then add(44, "2nd Baron (exponential!)") end
     end
     if has_other("j_mime") then
-        if key == "j_baron" then add(58, "Baron+Mime exponential!")
+        local baron_ready = is_endless or (ds and (ds.kings >= 6 or ds.steel >= 3)) or (env_meta and (env_meta.ante or 1) <= 3)
+        if key == "j_baron" then add(baron_ready and 58 or 20, "Baron+Mime exponential!")
         elseif key == "j_blueprint" or key == "j_brainstorm" then add(30, "Copies Mime!")
         elseif key == "j_dna" then add(26, "Copies Steel/Gold cards!")
         elseif key == "j_reserved_parking" then add(28, "Mime retriggers Parking $!")
@@ -286,13 +300,14 @@ local function combo_synergy_bonus(key, jinfo, env_meta, is_owned)
     -- 2. Photograph + Hanging Chad + Face Retrigger Engine
     if has_other("j_photograph") then
         if key == "j_hanging_chad" then add(44, "Photo+Chad 8x combo!")
-        elseif key == "j_sock_and_buskin" then add(38, "Retriggers Photo face!")
-        elseif key == "j_dusk" then add(28, "Retriggers Photo face!")
-        elseif key == "j_blueprint" or key == "j_brainstorm" then add(26, "Copies Photo/Chad!") end
+        elseif key == "j_sock_and_buskin" then add(is_endless and 56 or 38, "Retriggers Photo face!")
+        elseif key == "j_dusk" then add(is_endless and 44 or 28, "Retriggers Photo face!")
+        elseif key == "j_blueprint" or key == "j_brainstorm" then add(is_endless and 44 or 26, "Copies Photo/Chad!") end
     end
     if has_other("j_hanging_chad") then
         if key == "j_photograph" then add(46, "Photo+Chad 8x combo!")
         elseif key == "j_triboulet" then add(36, "Chad retriggers Triboulet!")
+        elseif key == "j_sock_and_buskin" and is_endless and has_other("j_photograph") then add(24, "Photo+Chad+Sock exponential!")
         elseif key == "j_bloodstone" then add(24, "Chad retriggers Hearts!")
         elseif key == "j_glass" and ds and ds.glass >= 1 then add(22, "Chad+Glass scaling!")
         elseif key == "j_lucky_cat" and ds and ds.lucky >= 1 then add(22, "Chad+Lucky Cat!")
@@ -358,11 +373,16 @@ local function combo_synergy_bonus(key, jinfo, env_meta, is_owned)
         elseif key == "j_gift" then add(16, "Boosts Dagger sacrifice value!") end
     end
 
-    -- 5. Glass deck + Retrigger synergy
+    -- 5. Glass deck + Retrigger synergy & Endless Invisible Joker duplication
     if ds and ds.glass >= 3 then
         if key == "j_hanging_chad" or key == "j_sock_and_buskin" or key == "j_dusk" then
-            add(22, "Retriggers Glass 2x cards!")
+            add(is_endless and 38 or 22, "Retriggers Glass 2x cards!")
         end
+    end
+    if is_endless and key == "j_invisible" then
+        local has_dup_target = by["j_blueprint"] or by["j_brainstorm"] or by["j_baron"] or by["j_mime"]
+            or by["j_triboulet"] or by["j_idol"] or by["j_perkeo"] or by["j_sock_and_buskin"] or by["j_photograph"]
+        if has_dup_target then add(40, "Duplicates Endless exponential carry!") end
     end
 
     -- 6. Showman (j_ring_master): huge once we own an exponential / copy Joker and are stable!
@@ -460,19 +480,34 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
         val, note = meta.base, meta.note
         if meta.cat == "econ" then
             if ante <= 3 then
-                local early_mult = (stake >= 5 and econ_count == 0) and 1.48
-                    or ((hands_per_rd <= 3 and econ_count == 0) and 1.38 or (econ_count == 0 and 1.25 or 0.90))
+                local early_mult = (stake >= 5 and econ_count == 0) and 1.65
+                    or ((hands_per_rd <= 3 and econ_count == 0) and 1.45 or (econ_count == 0 and 1.25 or 0.90))
                 val = val * early_mult
+                -- Ante 1-2 Elite Econ Priority: never let a plain +4 Mult Joker or Eternal Banner beat
+                -- an Ante 1-2 Golden Joker (+$4/rd), Rocket, Mail-In Rebate, To the Moon, or Riff-Raff!
+                if ante <= 2 and econ_count == 0 and free_slots >= 2 and not env_meta.all_in
+                    and (key == "j_golden" or key == "j_rocket" or key == "j_mail" or key == "j_to_the_moon" or key == "j_riff_raff") then
+                    val = val + 48
+                end
             elseif ante <= 6 then
-                val = val * (econ_count == 0 and 1.05 or 0.70)
+                val = val * ((stake >= 5 and econ_count == 0) and 1.30 or (econ_count == 0 and 1.05 or 0.70))
             elseif env_meta.is_endless and ENDLESS_HYPER_ECON[key] and pace == "AHEAD" then
-                val = val * (econ_count == 0 and 0.90 or 0.55)
+                val = val * (econ_count == 0 and 1.25 or 0.65)
             else
                 val = val * 0.30
             end
             if joker_limit <= 4 and ante >= 4 then val = val * 0.60 end -- Painted Deck: 4 slots are precious!
-            if pace == "BEHIND" then val = val * 0.25
-            elseif pace == "ON PACE" then val = val * 0.7 end
+            if pace == "BEHIND" then
+                -- Antes 1-4 with 0 econ Jokers (especially Gold Stake & Black Deck!): don't crush early
+                -- econ Jokers by 0.25x unless literally all-in against a lethal blind!
+                if (ante <= 3 or (stake >= 5 and ante == 4)) and econ_count == 0 and not env_meta.all_in then
+                    val = val * 0.90
+                else
+                    val = val * 0.25
+                end
+            elseif pace == "ON PACE" then
+                val = val * ((ante <= 4 and econ_count == 0) and 0.95 or 0.70)
+            end
         elseif meta.cat == "xmult" then
             if ante >= 4 then val = val * 1.20 end
         elseif meta.cat == "mult" or meta.cat == "chips" then
@@ -495,15 +530,20 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
         end
 
         -- Unscaled slow linear scalers offered late have no time left to catch up:
-        -- Ante 7-8 (non-Endless) OR Ante 10+ (Endless, where blinds jump 10x-100x per ante!).
-        if not is_owned and ((not env_meta.is_endless and ante >= 7) or (env_meta.is_endless and ante >= 10)) then
-            local slow_scaler = (key == "j_hologram" or key == "j_constellation" or key == "j_obelisk"
-                or key == "j_vampire" or key == "j_lucky_cat" or key == "j_glass" or key == "j_yorick"
-                or key == "j_caino" or key == "j_green_joker" or key == "j_ride_the_bus" or key == "j_trousers"
+        -- Ante 5-6 when BEHIND (pure flat +Mult/+Chips scalers), Ante 7-8 (non-Endless), or Ante 10+ (Endless).
+        if not is_owned and current_scaling_value(card) < 10 then
+            local flat_scaler = (key == "j_green_joker" or key == "j_ride_the_bus" or key == "j_trousers"
                 or key == "j_runner" or key == "j_square" or key == "j_wee" or key == "j_castle"
                 or key == "j_red_card" or key == "j_flash")
-            if slow_scaler and current_scaling_value(card) < 10 then
-                val = val * ((env_meta.is_endless or ante >= 8) and 0.20 or 0.55)
+            local xmult_scaler = (key == "j_hologram" or key == "j_constellation" or key == "j_obelisk"
+                or key == "j_vampire" or key == "j_lucky_cat" or key == "j_glass" or key == "j_yorick"
+                or key == "j_caino")
+            if (not env_meta.is_endless and ante >= 7) or (env_meta.is_endless and ante >= 10) then
+                if flat_scaler or xmult_scaler then
+                    val = val * ((env_meta.is_endless or ante >= 8) and 0.20 or 0.55)
+                end
+            elseif not env_meta.is_endless and ante >= 5 and flat_scaler and (pace == "BEHIND" or stake >= 5) then
+                val = val * 0.42
             end
         end
 
@@ -667,6 +707,20 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
             local missing_c = math.max(0, 52 - ds.size)
             if missing_c == 0 and ante >= 4 then val = 10
             elseif missing_c >= 4 then val = math.min(72, 26 + missing_c * 4) end
+        elseif key == "j_ancient" then
+            -- Ancient Joker rotates to a random suit every round: unreliable on 4-suit decks with
+            -- low discards or 3 hands (Black Deck / Blue Stake+); shines mainly on Checkered/Smeared/2-suit decks!
+            if not env_meta.is_endless and ds.suits_present >= 4 then
+                val = math.min(val, 22)
+                if low_discards or hands_per_rd <= 3 then
+                    val = val - 14; note = "Random suit unreliable with low hands/discards"
+                end
+            end
+        elseif key == "j_caino" and is_owned and ante >= 5 then
+            local cx = tonumber(card.ability and card.ability.caino_xmult) or 1
+            if cx <= 1.1 then
+                val = math.min(val, 28); note = "Unscaled 1x Canio (needs destroyed faces)"
+            end
         end
     end
 
@@ -691,8 +745,8 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
         val = val - 38; note = "0 Mult now (needs cash to reroll)"
     elseif key == "j_red_card" and not is_owned and current_scaling_value(card) == 0 and dollars < 16 and econ_count == 0 and ante <= 3 then
         val = val - 34; note = "0 Mult now (needs cash to skip packs)"
-    elseif not is_owned and SCORED_FACE_JOKERS[key] and (env_meta.bus_mult or -1) >= 8 then
-        val = val - 32; note = "Clashes with Ride the Bus!"
+    elseif not is_owned and SCORED_FACE_JOKERS[key] and (env_meta.bus_mult or -1) >= 0 then
+        val = val - ((env_meta.bus_mult >= 8) and 48 or 34); note = "Clashes with Ride the Bus!"
     elseif not is_owned and key == "j_ride_the_bus" and env_meta.has_scored_face_carry then
         val = val - 30; note = "Clashes with face-card build"
     end
@@ -724,7 +778,10 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
             local left = tonumber(card.ability.perish_tally) or 5
             if left <= 0 then return -40, "Expired Perishable"
             elseif not is_owned then
-                val = val * (ante >= 6 and 0.78 or 0.52)
+                -- project_joker already models Perishable expiry in forward clear_points! Don't double-penalize
+                -- strong 5-round Perishable bridges (especially Econ or Ante 1-3 scoring/Ante 6+ finishers).
+                local is_econ_p = meta and meta.cat == "econ"
+                val = val * ((ante >= 6 or is_econ_p) and 0.82 or (ante <= 3 and 0.72 or 0.60))
             elseif left <= 1 then
                 -- About to expire next round: encourage swapping it out cleanly!
                 val = val * 0.25
@@ -732,37 +789,69 @@ local function strategic_value(card, ante, econ_count, is_owned, pace, env_meta)
                 val = val * (0.40 + 0.12 * math.min(5, left))
             end
         end
-        local perm_carry = meta and ((meta.cat == "xmult" or meta.cat == "copy")
-            or ((meta.cat == "mult" or meta.cat == "chips") and meta.base >= 50)
-            or key == "j_hanging_chad" or key == "j_burnt" or key == "j_trading")
+        local TRUE_PERM_SCALERS = {
+            j_green_joker = true, j_ride_the_bus = true, j_trousers = true, j_square = true,
+            j_wee = true, j_runner = true, j_burnt = true, j_castle = true, j_supernova = true,
+            j_bull = true, j_hanging_chad = true, j_sock_and_buskin = true, j_mime = true,
+            j_dusk = true, j_hack = true, j_trading = true,
+        }
+        local ETERNAL_ZERO_SCORE_TRAP = {
+            j_juggler = true, j_drunkard = true, j_chaos = true, j_credit_card = true,
+            j_cartomancer = true, j_hallucination = true, j_8_ball = true, j_splash = true,
+            j_matador = true, j_seance = true, j_diet_cola = true, j_luchador = true,
+            j_mr_bones = true, j_turtle_bean = true, j_popcorn = true, j_ice_cream = true,
+            j_selzer = true, j_ring_master = true, j_invisible = true,
+        }
+        local perm_carry = (meta and (meta.cat == "xmult" or meta.cat == "copy"))
+            or TRUE_PERM_SCALERS[key] == true
+            or (card.edition and card.edition.polychrome)
+        local is_xmult_rental_carry = (meta and (meta.cat == "xmult" or meta.cat == "copy"))
+            or (card.edition and card.edition.polychrome)
+            or key == "j_hanging_chad" or key == "j_sock_and_buskin" or key == "j_mime" or key == "j_dusk"
         if card.ability.rental then
-            -- Gold Stake Rental (-$3/rd): Eternal+Rental locks -$3/rd forever, and stacking 2+ Rentals
-            -- (-$6 to -$9/rd) guarantees bankruptcy! Non-Eternal single Rental costs $1 & sells for $1.
+            -- Gold Stake Rental (-$3/rd): true multi-round cost is -$3/rd + lost interest!
+            -- CRITICAL EXCEPTION: $1 Rental xMult/Copy carries (Card Sharp, Cavendish, Blackboard, Blueprint,
+            -- Hologram, Constellation, Photograph, Trio/Order/Family, Ramen, etc.) in Ante 3+ are the BEST
+            -- deals on Gold Stake — never reject a $1 3x carry like a Rental Jolly Joker!
             local rent_pen
             if HIGH_ECON_RENTAL_OK[key] then
                 rent_pen = 16
+            elseif is_xmult_rental_carry and (ante >= 3 or key == "j_blueprint" or key == "j_brainstorm" or key == "j_photograph") then
+                rent_pen = card.ability.eternal and ((dollars >= 10) and 38 or 55) or 18
             elseif card.ability.eternal then
-                rent_pen = perm_carry and 65 or 135
-            elseif meta then
-                rent_pen = (dollars >= 10) and 24 or 32
+                rent_pen = (perm_carry and dollars >= 18) and 75 or 200
             else
-                rent_pen = (dollars >= 10) and 30 or 48
+                local emergency_boss = env_meta.before_boss and env_meta.boss_clear_p and env_meta.boss_clear_p < 0.45 and (env_meta.rental_count or 0) == 0
+                if emergency_boss then
+                    rent_pen = 28 -- Allow 1-round $1 rental to survive a lethal Boss (sell right after!)
+                elseif meta then
+                    rent_pen = (dollars >= 18) and 40 or 62
+                else
+                    rent_pen = (dollars >= 18) and 50 or 78
+                end
             end
             if not is_owned and not HIGH_ECON_RENTAL_OK[key] then
                 local rc = env_meta.rental_count or 0
-                if rc >= 1 then rent_pen = rent_pen + rc * 38 end
-                if dollars <= 0 then rent_pen = rent_pen + 35 end
+                local stack_mult = (is_xmult_rental_carry and ante >= 3) and 35 or 95
+                if rc >= 1 then rent_pen = rent_pen + rc * stack_mult end
+                if dollars <= 4 and not (is_xmult_rental_carry and ante >= 4) then rent_pen = rent_pen + 45 end
             end
             val = val - rent_pen
         end
         if card.ability.eternal and not is_owned then
+            local ej = env_meta.eternal_junk_count or 0
             if has_madness then
                 val = val + 12
             elseif perm_carry then
                 val = val - 4
-            elseif val < 52 then
-                local ej = env_meta.eternal_junk_count or 0
-                val = val - ((free_slots <= 1 and 52 or (free_slots == 2 and 38 or 28)) + ej * 12)
+            elseif ETERNAL_ZERO_SCORE_TRAP[key] then
+                val = val - 135 -- NEVER permanently lock a 0-score utility or food Joker!
+            elseif meta and meta.cat == "econ" and econ_count == 0 and ej == 0 and ante <= 2 and free_slots >= 3 then
+                val = val - 24 -- Allow at most 1 early Eternal Econ if 3+ slots remain
+            elseif ej == 0 and ante <= 2 and free_slots >= 3 then
+                val = val - 38 -- Allow at most 1 Eternal early scoring bridge in Ante 1-2
+            else
+                val = val - (75 + ej * 45 + (free_slots <= 1 and 35 or 0))
             end
         end
     end
@@ -891,14 +980,19 @@ end
 
 -- The same Joker `antes` antes from now (a read-through copy; the real card is not touched).
 -- Also models Perishable expiry and temporary food Jokers (Seltzer / Turtle Bean)!
-local function project_joker(j, antes, build_ctx)
+local function project_joker(j, antes, build_ctx, skip_fresh_perish)
     if antes <= 0 then return j end
     local ab = j.ability or {}
     if ab.perishable then
         local left = tonumber(ab.perish_tally) or 5
-        -- Each ante is ~3 rounds (even with occasional skips, >=2.5 rounds/ante)
-        if left <= antes * 3 - 1 then
-            return setmetatable({ debuff = true }, { __index = j })
+        -- A fresh 5-round Perishable bought in Ante 6-7 lasts through Ante 8 Boss (with normal pace/1 skip),
+        -- and in Ante 1-5 is bought as a 1-2 ante bridge (strategic_value already discounts it; don't let
+        -- Ante-8 s_end debuffing crush every Perishable swap via loss_mult=4!).
+        if not (skip_fresh_perish and left >= 5) then
+            local thresh = (left >= 5 and build_ctx and (build_ctx.ante or 1) >= 6) and (antes * 3 - 2) or (antes * 3 - 1)
+            if left <= thresh then
+                return setmetatable({ debuff = true }, { __index = j })
+            end
         end
     end
     local key = joker_key_of(j)
@@ -930,10 +1024,10 @@ local function project_joker(j, antes, build_ctx)
     return setmetatable({ ability = nab }, { __index = j })
 end
 
-local function project_lineup(lineup, antes, build_ctx)
+local function project_lineup(lineup, antes, build_ctx, skip_fresh_perish)
     local out, changed = {}, false
     for i, j in ipairs(lineup) do
-        out[i] = project_joker(j, antes, build_ctx)
+        out[i] = project_joker(j, antes, build_ctx, skip_fresh_perish)
         if out[i] ~= j then changed = true end
     end
     return changed and out or lineup
@@ -1059,7 +1153,7 @@ local VOUCHER_VALUES = {
 local IMMEDIATE_SURVIVAL_VOUCHERS = {
     v_grabber = true, v_nacho_tong = true, v_paint_brush = true, v_palette = true,
     v_wasteful = true, v_recyclomancy = true, v_antimatter = true,
-    v_directors_cut = true, v_retcon = true, v_hieroglyph = true,
+    v_retcon = true, v_hieroglyph = true,
 }
 
 -- Evaluate Shop Booster Packs, Vouchers, and Shop Planets/Tarots on the same scale as Shop Jokers
@@ -1073,29 +1167,69 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
     local best = nil
     local kc_status = shop_ctx.kc_status
     local boss_clear_p = shop_ctx.boss_clear_p
+    local next_blind_p = shop_ctx.next_blind_p
     local missing_xmult = shop_ctx.missing_xmult
     local no_interest = shop_ctx.no_interest
     local all_in = shop_ctx.all_in
     local before_boss = shop_ctx.before_boss
     local low_income_deck = shop_ctx.low_income_deck == true
     local stake = shop_ctx.stake or 1
-    -- Targeted interest-seed guard for Black Deck (3 hands = -$1/rd) and Nebula Deck (Telescope pack drain):
-    -- stops $3 Tarots / $4 non-Buffoon Packs from draining $4 -> $0 every round while never blocking $15+ buys!
-    local function low_econ_drain_pen(cost)
-        if not low_income_deck or no_interest or all_in or cost <= 0 then return 0 end
+    local int_cap_eff = shop_ctx.int_cap or 25
+    local n_owned_jokers = #(G.jokers and G.jokers.cards or {})
+    -- Interest-First Luxury Gate: stops non-essential $3 Tarots / $4-$6 Packs / $10 Vouchers from
+    -- draining cash below interest thresholds in Antes 1-5 (THE #1 cause of Gold Stake, Black Deck,
+    -- and White Stake mid-game starvation!). Never blocks Hermit/Temperance/Immolate, free items,
+    -- early Buffoon Packs for empty slots, or survival when next blind / Boss is actually at risk!
+    local function low_econ_drain_pen(cost, discount)
+        if no_interest or all_in or cost <= 0 then return 0 end
         local after = dollars - cost
-        if after < 5 then return 22 end
-        if after < 10 and ante <= 4 and dollars < 15 then return 8 end
-        return 0
+        local pen = 0
+        if low_income_deck then
+            if ante <= 2 and n_owned_jokers <= 1 then
+                pen = 0 -- Must survive Ante 1-2 on 3-hand Black Deck before banking $20!
+            else
+                local lux_floor = (ante <= 4) and math.min(int_cap_eff, 20) or math.min(int_cap_eff, 10)
+                if after < 5 then
+                    pen = 30 + math.max(0, lux_floor - after) * 1.8
+                elseif after < 10 and ante <= 4 then
+                    pen = 18 + math.max(0, lux_floor - after) * 1.5
+                elseif after < lux_floor then
+                    pen = (lux_floor - after) * 1.3
+                end
+            end
+        elseif stake >= 5 then
+            -- Gold/Orange/Purple/Blue Stake "$25 Interest Sprint":
+            -- When we already have at least 1 Joker and are SAFE for the next blind (and Boss if pre-Boss),
+            -- sprint to $25 (+$5/rd interest = +$75 over a run!) instead of bleeding $4-$6 packs every shop
+            -- down to $0-$5. Whenever the next blind or Boss is threatened (<72%), penalty drops to 0!
+            local safe_next = (not next_blind_p or next_blind_p >= 0.72)
+                and (not before_boss or not boss_clear_p or boss_clear_p >= 0.72)
+            if ante <= 5 and n_owned_jokers >= 1 and safe_next then
+                local lux_floor = math.min(int_cap_eff, 25)
+                if after < 10 then
+                    pen = 24 + math.max(0, lux_floor - after) * 1.4
+                elseif after < lux_floor then
+                    pen = (lux_floor - after) * 1.1
+                end
+            elseif after < 5 and ante <= 2 then
+                pen = 14
+            end
+        end
+        if discount and after >= 5 then pen = pen * discount end
+        return pen
     end
 
     local function consider(rec)
         if not best or rec.net_val > best.net_val then best = rec end
     end
     -- Endless Luxury Gate: protect Ante 1-6 survival & Joker core! Only apply Endless deck-fixing
-    -- & luxury voucher boosts once stabilized (Ante 7+ with xMult, OR Ante 5+ AHEAD with cash >= $22).
-    local endless_luxury = shop_ctx.is_endless and (not all_in)
-        and ((ante >= 7 and not missing_xmult) or (kc_status == "AHEAD" and ante >= 5 and dollars >= 22))
+    -- & luxury voucher boosts once stabilized (Ante 7+ with xMult, OR Ante 5+ AHEAD with cash >= $22,
+    -- OR Ante 7+ crushing Ante 8 with >=95% Boss clear so continuing into Endless starts with a strong deck!).
+    local crushing_ante8 = (ante >= 7 and kc_status == "AHEAD" and boss_clear_p and boss_clear_p >= 0.95 and (shop_ctx.xmult_owned or 0) >= 2 and dollars >= 25)
+    local endless_luxury = (not all_in) and (
+        crushing_ante8
+        or (shop_ctx.is_endless and ((ante >= 7 and not missing_xmult) or (kc_status == "AHEAD" and ante >= 5 and dollars >= 22)))
+    )
 
     -- 1. Shop Planets, Tarots & Spectrals (Ghost Deck!) inside G.shop_jokers.cards
     if G.shop_jokers and G.shop_jokers.cards then
@@ -1105,8 +1239,11 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                 if dollars - cost >= bankrupt_at then
                     local int_loss = interest_penalty(dollars, cost)
                     local key = joker_key(c)
-                    local is_clutch = (key == "c_justice")
-                    local cost_pen = cost * 2.2 + int_loss * 7.5 + save_penalty(cost) + (is_clutch and 0 or low_econ_drain_pen(cost))
+                    local is_clutch = (key == "c_justice" and before_boss and boss_clear_p and boss_clear_p < 0.60)
+                    local is_seal_spec = (key == "c_trance" or key == "c_deja_vu")
+                    local is_const_pl = (c.ability.set == "Planet" and prof.has_constellation)
+                    local drain_p = is_clutch and 0 or low_econ_drain_pen(cost, (is_seal_spec or is_const_pl) and 0.5 or nil)
+                    local cost_pen = cost * 2.2 + int_loss * 7.5 + save_penalty(cost) + drain_p
                     local val, note = 0, nil
 
                     if c.ability.set == "Planet" then
@@ -1183,20 +1320,22 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                         elseif key == "c_death" then
                             val = 46 + (endless_luxury and 22 or 0); note = "Copy strongest card in hand"
                         elseif key == "c_hanged_man" then
-                            val = 42 + (jinfo.by_key["j_erosion"] and 18 or 0) + (endless_luxury and 20 or 0); note = "Destroy 2 weak cards"
+                            val = 42 + (jinfo.by_key["j_erosion"] and 18 or 0) + (jinfo.by_key["j_caino"] and 32 or 0) + (endless_luxury and 20 or 0); note = "Destroy 2 weak cards"
                         elseif key == "c_justice" then
                             local glass_synergy = (jinfo.by_key["j_triboulet"] or jinfo.by_key["j_idol"]
                                 or jinfo.by_key["j_sock_and_buskin"] or jinfo.by_key["j_dusk"]
-                                or (jinfo.by_key["j_photograph"] and jinfo.by_key["j_hanging_chad"])) and 18 or 0
-                            val = 44 + glass_synergy + ((boss_clear_p and boss_clear_p < 0.75) and 14 or 0) + (endless_luxury and 18 or 0)
+                                or (jinfo.by_key["j_photograph"] and jinfo.by_key["j_hanging_chad"])) and 22 or 0
+                            local endless_glass = (shop_ctx.is_endless and (glass_synergy > 0 or ante >= 6)) and 26 or (endless_luxury and 18 or 0)
+                            val = 44 + glass_synergy + ((boss_clear_p and boss_clear_p < 0.75) and 14 or 0) + endless_glass
                             if before_boss and boss_clear_p and boss_clear_p < 0.55 then
                                 cost_pen = cost * 2.0 -- Clutch Glass before lethal Boss!
                             end
                             note = "Glass 2x Mult (clutch save!)"
                         elseif key == "c_chariot" then
-                            val = 40 + (jinfo.has_baron and 26 or 0) + (jinfo.has_mime and 22 or 0) + (endless_luxury and 14 or 0); note = "Steel 1.5x held"
+                            local endless_steel = (shop_ctx.is_endless and (jinfo.has_baron or jinfo.has_mime)) and 32 or (endless_luxury and 14 or 0)
+                            val = 40 + (jinfo.has_baron and 28 or 0) + (jinfo.has_mime and 24 or 0) + endless_steel; note = "Steel 1.5x held"
                         elseif key == "c_strength" and (jinfo.has_baron or jinfo.by_key["j_triboulet"] or endless_luxury) then
-                            val = (jinfo.has_baron or jinfo.by_key["j_triboulet"]) and 44 or 28; note = "Rank +1 -> Kings/Queens"
+                            val = (jinfo.has_baron or jinfo.by_key["j_triboulet"]) and (shop_ctx.is_endless and 56 or 44) or 28; note = "Rank +1 -> Kings/Queens"
                         elseif key == "c_fool" then
                             local last = G.GAME and G.GAME.last_tarot_planet
                             if last == "c_hermit" or last == "c_temperance" or last == "c_death"
@@ -1249,7 +1388,16 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                     local key = joker_key(c)
                     local int_loss = interest_penalty(dollars, cost)
                     local is_buffoon = key:find("buffoon") ~= nil
-                    local cost_pen = cost * 2.0 + int_loss * 7.5 + save_penalty(cost) + (is_buffoon and 0 or low_econ_drain_pen(cost))
+                    local pack_disc = ((key:find("celestial") and (prof.has_constellation or stake >= 5)) or (key:find("standard") and prof.has_hologram)) and 0.5 or nil
+                    local buffoon_drain = 0
+                    if is_buffoon and not no_interest and not all_in and cost > 0 then
+                        if free_slots <= 0 then
+                            buffoon_drain = low_econ_drain_pen(cost)
+                        elseif (stake >= 5 or low_income_deck) and n_owned_jokers >= 2 and (dollars - cost) < 5 then
+                            buffoon_drain = 14
+                        end
+                    end
+                    local cost_pen = cost * 2.0 + int_loss * 7.5 + save_penalty(cost) + (is_buffoon and buffoon_drain or low_econ_drain_pen(cost, pack_disc))
                     local val, note = 0, nil
                     local is_mega = key:find("mega") ~= nil
                     local is_jumbo = key:find("jumbo") ~= nil
@@ -1261,13 +1409,16 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                         note = free_slots > 0 and "Fill open Joker slot" or (missing_xmult and "Hunt xMult Joker" or "Hunt upgrade Joker")
                     elseif key:find("celestial") then
                         local photochad_cel = (jinfo.by_key["j_photograph"] and jinfo.by_key["j_hanging_chad"]) and 10 or 0
-                        val = (desperate and 30 or 38) + size_bonus + photochad_cel
+                        -- Sticker-immune hand leveling is crucial on Purple/Orange/Gold Stake (Ante 3+)!
+                        local high_stake_cel = (stake >= 6 and ante >= 3) and 8 or 0
+                        val = (desperate and 32 or 38) + size_bonus + photochad_cel + high_stake_cel
                             + (prof.has_constellation and 28 or 0)
                             + ((G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_telescope) and 24 or 0)
                         if cost == 0 then val = val + 30; cost_pen = 0 end
                         note = "Level up " .. prof.primary_hand
                     elseif key:find("arcana") then
-                        val = 42 + size_bonus
+                        local endless_arc = (shop_ctx.is_endless and ante >= 6 and dollars >= 22 and kc_status ~= "BEHIND") and 14 or 0
+                        val = 42 + size_bonus + ((stake >= 6 and ante >= 3) and 5 or 0) + endless_arc
                             + (prof.has_fortune_teller and 12 or 0)
                             + (prof.has_vampire and 12 or 0)
                             + ((G.GAME and G.GAME.used_vouchers and G.GAME.used_vouchers.v_omen_globe) and 16 or 0)
@@ -1275,11 +1426,17 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                             + (desperate and 6 or 0) -- Justice/Chariot/Death can save a lethal Boss
                         note = "Deck fixing / Econ / Steel / Glass"
                     elseif key:find("spectral") then
-                        val = (ante <= 5 and 54 or (endless_luxury and 58 or 38)) + size_bonus
+                        local endless_spec = (shop_ctx.is_endless and ante >= 6 and dollars >= 22 and kc_status ~= "BEHIND") and 18 or 0
+                        val = (ante <= 5 and 54 or (endless_luxury and 58 or 38)) + size_bonus + ((stake >= 6 and ante <= 5) and 6 or 0) + endless_spec
                         note = "Seals / Immolate / Soul / Cryptid"
                     elseif key:find("standard") then
-                        -- Without Hologram, Standard Packs mostly bloat the deck; only buy when AHEAD & hunting Seals
-                        if prof.has_hologram then
+                        -- Without Hologram, Standard Packs mostly bloat the deck; only buy when AHEAD & hunting Seals.
+                        -- In Endless Ante 8+ with an exponential core (Baron/Mime/Idol/Trib/Photochad+BP), stop
+                        -- bloating the deck for Hologram once Hologram >= 4x so Steel/Glass/King draw rate stays pure!
+                        local holo_j = jinfo.by_key["j_hologram"]
+                        local holo_xm = holo_j and (tonumber(holo_j.ability and holo_j.ability.x_mult) or 1) or 1
+                        local stop_holo_bloat = shop_ctx.is_endless and ante >= 7 and holo_xm >= 3.0 and (shop_ctx.exp_core_count or 0) >= 2
+                        if prof.has_hologram and not stop_holo_bloat then
                             val = 64 + size_bonus
                             note = "Hologram +0.25x fuel!"
                         elseif prof.is_painted and kc_status == "AHEAD" and ante <= 5 and dollars >= 25 then
@@ -1366,6 +1523,8 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                         -- before filling $25 interest, or slow luxury Vouchers when hunting xMult on high stakes!
                         if key == "v_blank" and dollars < (endless_luxury and 25 or (j_limit <= 4 and 25 or 35)) then
                             val = 0
+                        elseif key == "v_directors_cut" and dollars < 20 and ante <= 4 then
+                            val = val * 0.35 -- Needs another $10 to use; don't drain broke early-game!
                         elseif (key == "v_seed_money" or key == "v_money_tree") and dollars < 25 then
                             val = val * 0.35
                         end
@@ -1396,9 +1555,15 @@ local function evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankr
                             local int_loss = interest_penalty(dollars, cost)
                             local after_v = dollars - cost
                             local v_drain = 0
-                            if not is_survival_v and not no_interest and not all_in then
-                                if after_v < 5 then v_drain = 28
-                                elseif stake >= 3 and after_v < 15 then v_drain = 22 end
+                            if not no_interest and not all_in then
+                                if not is_survival_v then
+                                    v_drain = low_econ_drain_pen(cost)
+                                    if after_v < 5 then v_drain = math.max(v_drain, 28)
+                                    elseif stake >= 3 and after_v < 15 then v_drain = math.max(v_drain, 24) end
+                                elseif ante <= 3 and (stake >= 5 or low_income_deck) and after_v < 10 then
+                                    -- Even Grabber/Paint Brush shouldn't drain $10 -> $0 in Ante 1-3 on Gold Stake / Black Deck!
+                                    v_drain = 28
+                                end
                             end
                             local cost_pen = cost * 1.9 + int_loss * 7.5 + save_penalty(cost) + v_drain
                             consider({
@@ -1479,9 +1644,13 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             rental_count = rental_count + 1
         end
         if j.ability and j.ability.eternal then
-            local perm = m and ((m.cat == "xmult" or m.cat == "copy")
-                or ((m.cat == "mult" or m.cat == "chips") and m.base >= 50)
-                or jk == "j_hanging_chad" or jk == "j_burnt" or jk == "j_trading")
+            local perm = (m and (m.cat == "xmult" or m.cat == "copy"))
+                or (j.edition and j.edition.polychrome)
+                or jk == "j_green_joker" or jk == "j_ride_the_bus" or jk == "j_trousers"
+                or jk == "j_square" or jk == "j_wee" or jk == "j_runner" or jk == "j_burnt"
+                or jk == "j_castle" or jk == "j_supernova" or jk == "j_bull"
+                or jk == "j_hanging_chad" or jk == "j_sock_and_buskin" or jk == "j_mime"
+                or jk == "j_dusk" or jk == "j_hack" or jk == "j_trading"
             if not perm then eternal_junk_count = eternal_junk_count + 1 end
         end
     end
@@ -1508,7 +1677,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     local safe_base = math.max(base_score, 40)
 
     local cfg = Engine.get_config and Engine.get_config() or {}
-    local is_endless = (cfg.goal_mode == "ENDLESS")
+    local is_endless = (Engine.is_endless_mode and Engine.is_endless_mode()) or (cfg.goal_mode == "ENDLESS")
     local goal_ante = is_endless and (ante + 4) or ((G.GAME and tonumber(G.GAME.win_ante)) or 8)
     local deck_name = (G.GAME and G.GAME.selected_back and G.GAME.selected_back.name) or ""
     local is_plasma = (deck_name == "Plasma Deck")
@@ -1552,6 +1721,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     }
     -- Build context for build-aware scaling projection
     local build_ctx = {
+        ante = ante,
         primary_hand = (PackAdvisor and PackAdvisor.get_build_profile and PackAdvisor.get_build_profile(Engine).primary_hand) or "Pair",
         dollars = dollars,
         has_econ = econ_count > 0,
@@ -1632,7 +1802,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         local w0, w1, w2 = tonumber(cfg.clear_w0) or 1.0, tonumber(cfg.clear_w1) or 0.7, tonumber(cfg.clear_w2) or 0.4
         local mix = tonumber(cfg.clear_frac_mix) or 0.5
         -- the goal's final Boss (only when it is further off than the two antes already covered)
-        local goal = (cfg.goal_mode == "ENDLESS") and (ante + 4) or ((G.GAME and tonumber(G.GAME.win_ante)) or 8)
+        local goal = is_endless and (ante + 4) or ((G.GAME and tonumber(G.GAME.win_ante)) or 8)
         local antes_to_end = goal - ante
         local end_w = tonumber(cfg.end_weight) or 1.0
         local target_end = (antes_to_end > 2) and (ante_boss(goal) / calib) or nil
@@ -1700,7 +1870,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             if end_w ~= 0 and target_end then
                 local oe = o2
                 if cfg.project_scaling ~= false and antes_to_end > 2 then
-                    local le = project_lineup(lineup, antes_to_end, build_ctx)
+                    local le = project_lineup(lineup, antes_to_end, build_ctx, not is_current and ante <= 5)
                     if le ~= lineup then
                         oe = Engine.build_outlook(le, Engine.get_joker_info(le), target0, hands, discards,
                             { deck = G.playing_cards, neutral_blind = true, seed = seed, samples = n_s, cands = n_c }) or o2
@@ -1754,7 +1924,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     -- hand is worth the same wherever you start), and counts for less the closer the lineup already is
     -- to beating the final Boss.
     local end_points_w = tonumber(cfg.end_weight) or 1.0
-    local function clear_points(lineup, allow_endless_pivot)
+    local function clear_points(lineup, allow_endless_pivot, allow_hs_xmult_pivot)
         if not forward then return 0 end
         local f, p0, _, s_end = forward(lineup)
         if not f then return 0 end
@@ -1768,10 +1938,16 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         -- A change that makes the coming Bosses less likely to be beaten is much worse than the same
         -- sized gain is good: giving up a Joker the build runs on, for money or for "value", is how a
         -- comfortable run dies two rounds later.
-        -- Exception: in Endless Mode when already cruising (boss_clear_p >= 0.90) AND the pivoted lineup
-        -- STILL safely clears this Boss (p0 >= 0.82), relax loss_mult so we can pivot into Baron/Mime/DNA/Showman!
-        local lm = (allow_endless_pivot and is_endless and boss_clear_p and boss_clear_p >= 0.90 and p0 and p0 >= 0.82)
-            and 1.8 or (tonumber(cfg.loss_mult) or 4)
+        -- Exceptions:
+        -- 1) Endless pivot into an exponential core while still safely clearing this Boss (p0 >= 0.65)
+        -- 2) High-stake (Blue/Gold) pivot from a flat Joker into a scaling/xMult carry when p0 >= 0.65 & s_end grows!
+        local lm = tonumber(cfg.loss_mult) or 4
+        if allow_endless_pivot and is_endless and boss_clear_p and boss_clear_p >= 0.78 and p0 and p0 >= 0.65 then
+            lm = ante >= 8 and 1.20 or 1.60
+        elseif allow_hs_xmult_pivot and stake >= 5 and not is_endless and p0 and p0 >= 0.65
+            and s_end and base_s_end and s_end > base_s_end * 1.15 then
+            lm = 1.80
+        end
         if pts < 0 then pts = pts * lm end
         return pts
     end
@@ -1797,11 +1973,12 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         end
     end
 
-    -- Count xMult/copy Jokers owned before setting spend floors (distinguish card-trigger vs post-Joker xMult!)
-    local xmult_owned, post_xmult_owned = 0, 0
+    -- Count xMult/copy & exponential core Jokers owned before setting spend floors
+    local xmult_owned, post_xmult_owned, exp_core_count = 0, 0, 0
     for _, j in ipairs(current_jokers) do
         local jk = joker_key(j)
         local m = STRATEGIC_JOKERS[jk]
+        if not j.debuff and EXPONENTIAL_CORE_JOKERS[jk] then exp_core_count = exp_core_count + 1 end
         if not j.debuff and ((m and (m.cat == "xmult" or m.cat == "copy")) or (j.edition and j.edition.polychrome)) then
             xmult_owned = xmult_owned + 1
             if not CARD_TRIGGER_XMULT[jk] or (j.edition and j.edition.polychrome) then
@@ -1810,15 +1987,18 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         end
     end
 
-    -- Saving: cash held up to the interest cap earns $1 per $5 every round. Keep the interest engine
-    -- intact on Small/Big Blind shops so Antes 5-8 stay funded, and only go all-in when literally
-    -- about to enter a lethal Boss Blind (or on the final Ante)!
-    local save_w = tonumber(cfg.save_weight) or 4
+    -- Saving: cash held up to the interest cap earns $1 per $5 every round. Keep save_w = 4 whenever
+    -- AHEAD or safely clearing the next blind (so high stakes actually reach $25 interest!), and only
+    -- relax save_w on Purple/Orange/Gold Stake when the next blind or Boss is genuinely threatening.
+    local safe_for_interest = (kc_status == "AHEAD") or (next_blind_p and next_blind_p >= 0.72)
+    local save_w = tonumber(cfg.save_weight) or ((stake >= 6 and not is_endless and not safe_for_interest) and 2.2 or 4)
     local save_floor = 0
     local raw_int_cap = no_interest and 0 or ((G.GAME and tonumber(G.GAME.interest_cap)) or 25)
-    -- Late-game (Ante 6+): only 1-2 antes remain, so hoarding $50-$100 for Seed Money / Money Tree
-    -- interest costs more runs than it earns. Cap effective reserve at $25 in Ante 6-7 (unless Endless).
-    local int_cap = (not is_endless and ante >= 6) and math.min(raw_int_cap, 25) or raw_int_cap
+    -- Late-game (Ante 6+): never freeze $50-$100 for Seed Money / Money Tree in Ante 7+ (or Ante 6 when not AHEAD),
+    -- so runs don't die in Ante 7 holding $101 unspent cash!
+    local cap_reserve_25 = (ante >= 7) or (not is_endless and ante >= 6)
+        or (is_endless and ante >= 6 and (kc_status ~= "AHEAD" or (boss_clear_p and boss_clear_p < 0.94)))
+    local int_cap = cap_reserve_25 and math.min(raw_int_cap, 25) or raw_int_cap
     local bstates = G.GAME and G.GAME.round_resets and G.GAME.round_resets.blind_states
     local before_boss = (G.GAME and G.GAME.blind_on_deck == "Boss")
         or (G.GAME and G.GAME.blind and G.GAME.blind.name == "Big Blind")
@@ -1827,22 +2007,30 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         if kc_status == "AHEAD" then
             save_floor = int_cap
         elseif kc_status == "ON PACE" then
-            save_floor = math.min(int_cap, tonumber(cfg.save_floor_pace) or 10)
+            save_floor = math.min(int_cap, (stake >= 5 and safe_for_interest and not before_boss and ante <= 5) and 20 or (tonumber(cfg.save_floor_pace) or 10))
+        elseif stake >= 5 and safe_for_interest and not before_boss and ante <= 4 and #current_jokers >= 2 then
+            save_floor = math.min(int_cap, 15)
         end
     end
-    local goal_win = (cfg.goal_mode == "ENDLESS") and 999 or ((G.GAME and tonumber(G.GAME.win_ante)) or 8)
+    local goal_win = is_endless and 999 or ((G.GAME and tonumber(G.GAME.win_ante)) or 8)
     local last_ante = ante >= goal_win
     local all_in = false
     -- Only break the bank when facing a lethal NEXT blind (Small, Big, or Boss) or in Ante 6+ doom!
+    -- On Blue/Gold Stake (2 discards, steep blinds), a 40-58% Boss or <42% next blind is genuinely lethal!
+    local next_doom_p = 0.42
+    local preboss_doom_p = (stake >= 5) and (ante >= 4 and 0.58 or 0.48) or (ante >= 4 and (tonumber(cfg.doom_p) or 0.45) or 0.35)
     local boss_danger = boss_clear_p and (
-        (before_boss and ante >= 4 and boss_clear_p < (tonumber(cfg.doom_p) or 0.45))
-        or (ante >= 6 and boss_clear_p < 0.25)
-        or (ante >= 3 and next_blind_p and next_blind_p < 0.45)
+        (before_boss and boss_clear_p < preboss_doom_p)
+        or (ante >= 6 and boss_clear_p < 0.30)
+        or (ante >= 4 and next_blind_p and next_blind_p < next_doom_p)
+        or (ante == 3 and next_blind_p and next_blind_p < (stake >= 5 and 0.35 or 0.20))
     )
     if cfg.all_in ~= false and boss_danger then all_in = true end
     if cfg.last_ante_spend ~= false and last_ante and boss_clear_p and boss_clear_p < 0.97 then all_in = true end
     if all_in then save_floor = 0 end
     env_meta.all_in = all_in
+    env_meta.before_boss = before_boss
+    env_meta.boss_clear_p = boss_clear_p
     local function save_penalty(spend)
         if save_floor <= 0 or spend <= 0 then return 0 end
         local after = dollars - spend
@@ -1881,21 +2069,38 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                 if own_syn > 0 then sv = sv + own_syn * 0.75 end
             end
             -- Endless Flat-to-Exponential Pivot: once Planet levels + 2+ xMult/copy Jokers dominate in
-            -- Endless Ante 7+, pure flat +Chips/+Mult Jokers (Blue Joker, Square, Green, Abstract, Scary...)
-            -- add <10% ceiling and block slots needed for Baron/Mime/Blueprint/Sock/DNA/Showman!
-            if is_endless and ante >= 7 and xmult_owned >= 2 and FLAT_LINEAR_JOKERS[jk]
+            -- Endless Ante 7+, pure flat +Chips/+Mult Jokers add <10% ceiling; and in Endless Ante 8+ with
+            -- 2+ exponential cores, bounded linear xMults (Duo, Card Sharp, Constellation, Hologram, etc.)
+            -- cap our ceiling and should give way to Sock/Dusk/Mime/Baron/Blueprint/Brainstorm/DNA/Showman!
+            if is_endless and ante >= (is_plasma and 9 or 7) and xmult_owned >= 2 and FLAT_LINEAR_JOKERS[jk]
                 and not (j.edition and j.edition.polychrome) and not (j.edition and j.edition.negative) then
-                sv = sv * 0.35
+                sv = sv * 0.20
+            elseif is_endless and ante >= 8 and exp_core_count >= 2 and LINEAR_XMULT_CAP[jk]
+                and not (j.edition and j.edition.negative) then
+                sv = sv * 0.42
             end
             sellable[#sellable + 1] = { card = j, strat = sv }
-            if j.ability and j.ability.rental and (sv < 12 or (dollars < 12 and not HIGH_ECON_RENTAL_OK[jk])) then
-                local without = {}
-                for _, o in ipairs(current_jokers) do if o ~= j then without[#without + 1] = o end end
-                local sw = evaluate_lineup_fast(Engine, samples, without, false)
-                local max_loss = (dollars <= 2) and 0.45 or ((dollars < 10) and 0.25 or 0.12)
-                if (base_score - sw) / safe_base < max_loss or (dollars <= 0 and rental_count >= 2) then
-                    local prio = (dollars <= 2) and 97 or ((dollars < 8) and 95 or 75)
-                    sell_alerts[#sell_alerts + 1] = { card = j, priority = prio, reason = "Draining Rental (-$3/rd, +$" .. tostring(j.sell_cost or 0) .. ")" }
+            if j.ability and j.ability.rental and not HIGH_ECON_RENTAL_OK[jk] and (sv < 16 or dollars < 14) then
+                local jmeta = STRATEGIC_JOKERS[jk]
+                local is_core_j = (jmeta and (jmeta.cat == "xmult" or jmeta.cat == "copy" or jmeta.cat == "retrig"))
+                    or (j.edition and j.edition.polychrome)
+                    or jk == "j_shortcut" or jk == "j_four_fingers" or jk == "j_smeared" or jk == "j_pareidolia"
+                -- NEVER auto-sell an xMult/Copy/Retrigger/Polychrome/Core carry Rental via sell_alerts!
+                -- Losing Blackboard(3x) or Sock&Buskin for $1 is instant death.
+                if not is_core_j then
+                    local without = {}
+                    for _, o in ipairs(current_jokers) do if o ~= j then without[#without + 1] = o end end
+                    local sw = evaluate_lineup_fast(Engine, samples, without, false)
+                    local safe_without = false
+                    if forward and #without >= 1 then
+                        local _, wp0 = forward(without)
+                        if wp0 and wp0 >= 0.68 then safe_without = true end
+                    end
+                    local max_loss = (dollars <= 0) and 0.35 or ((dollars <= 5) and 0.22 or 0.12)
+                    if safe_without or (base_score - sw) / safe_base < max_loss then
+                        local prio = (dollars <= 4 or safe_without) and 97 or ((dollars < 10) and 95 or 75)
+                        sell_alerts[#sell_alerts + 1] = { card = j, priority = prio, reason = "Draining Rental (-$3/rd, +$" .. tostring(j.sell_cost or 0) .. ")" }
+                    end
                 end
             elseif sv <= -20 and not (j.edition and j.edition.negative) and not j.edition
                 and not jinfo.by_key["j_abstract"] and not jinfo.by_key["j_swashbuckler"] then
@@ -2022,11 +2227,20 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             local loss_pct = math.max(-20, math.min(180, (base_score - sw) / safe_base * 100))
             e.removal = loss_pct + e.strat * survival_mult
         end
-        table.sort(sellable, function(a, b) return a.removal < b.removal end)
+        table.sort(sellable, function(a, b)
+            if a.removal ~= b.removal then return a.removal < b.removal end
+            return (a.card and a.card.sort_id or 0) < (b.card and b.card.sort_id or 0)
+        end)
     else
-        table.sort(sellable, function(a, b) return a.strat < b.strat end)
+        table.sort(sellable, function(a, b)
+            if a.strat ~= b.strat then return a.strat < b.strat end
+            return (a.card and a.card.sort_id or 0) < (b.card and b.card.sort_id or 0)
+        end)
     end
-    table.sort(sell_alerts, function(a, b) return a.priority > b.priority end)
+    table.sort(sell_alerts, function(a, b)
+        if a.priority ~= b.priority then return a.priority > b.priority end
+        return (a.card and a.card.sort_id or 0) < (b.card and b.card.sort_id or 0)
+    end)
 
     local best_rec = nil
     local considered = {} -- every Joker option weighed, with its arithmetic (for the dev harness trace)
@@ -2055,9 +2269,36 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                 strat_note = "Dagger food (+" .. tostring(sell_g * 2) .. " permanent Mult!)"
             end
         end
+        local offer_xm = math.max(tonumber(offer.ability and offer.ability.x_mult) or 1, tonumber(offer.ability and offer.ability.caino_xmult) or 1)
+        local weak_unscaled_xm = (okey == "j_throwback" and offer_xm < 1.5)
+            or (ante >= 5 and offer_xm <= 1.1 and (okey == "j_vampire" or okey == "j_glass" or okey == "j_lucky_cat" or okey == "j_caino" or okey == "j_obelisk" or okey == "j_campfire"))
+            or (okey == "j_ancient" and not is_endless and (low_discards or hands_per_rd <= 3) and deck_stats and deck_stats.suits_present >= 4)
         local is_active_xmult = ((ometa and (ometa.cat == "xmult" or ometa.cat == "copy") and strat_val >= 22)
             or (offer.edition and offer.edition.polychrome and strat_val >= 10))
             and not (okey == "j_stencil" and free_slots <= 1)
+            and not weak_unscaled_xm
+        -- Ante 1-2 Zero-Base-Score Guard: don't spend our opening cash on a 1x scaler (Vampire/Obelisk/Hologram/
+        -- Constellation/Baron/Sock) or weak 0-score econ card before we have ANY base +Mult/+Chips scoring!
+        if not is_pack and ante <= 2 and not is_plasma and cost > 0 and (#current_jokers == 0 or base_score < 220) and missing.pmult and missing.chips then
+            if okey == "j_vampire" or okey == "j_obelisk" or okey == "j_constellation" or okey == "j_hologram"
+                or okey == "j_glass" or okey == "j_lucky_cat" or okey == "j_steel_joker" or okey == "j_caino"
+                or okey == "j_baron" or okey == "j_idol" or okey == "j_sock_and_buskin" then
+                if dollars - cost < 12 then
+                    strat_val = strat_val - 28
+                    strat_note = "1x now (need base Mult/Chips first)"
+                end
+            elseif #current_jokers == 0 and (okey == "j_reserved_parking" or okey == "j_faceless" or okey == "j_cloud_9" or okey == "j_to_the_moon") and dollars - cost < 4 then
+                strat_val = strat_val - 18
+                strat_note = "0 score with empty slots & low cash"
+            end
+        end
+        -- Blueprint/Brainstorm with 0 Jokers on 3-hand Black Deck or High Stake: spending last cash on a
+        -- 0-score copy card in Ante 1 kills the run before you can buy anything to copy!
+        if not is_pack and #current_jokers == 0 and (okey == "j_blueprint" or okey == "j_brainstorm")
+            and (hands_per_rd <= 3 or stake >= 5) and dollars - cost < 5 then
+            strat_val = strat_val - 55
+            strat_note = "Nothing to copy yet (dead in Ante 1!)"
+        end
         -- Missing-pillar synergy bonus & Endless high-ceiling bonus!
         -- Synergy-gated Endless bonuses: Retriggers (Dusk/Sock/Hack) & Hand-Size Jokers only get their
         -- massive Endless ceiling bonus when we actually own (or have deck fuel for) a matching trigger!
@@ -2089,22 +2330,27 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             and ((okey == "j_mime" and has_held_trigger) or (okey ~= "j_mime" and has_card_trigger)) then
             strat_val = strat_val + 22
         end
+        local endless_ready = is_endless and (
+            is_plasma and (ante >= 8 and xmult_owned >= 2)
+            or (not is_plasma and (ante >= 7 or (ante >= 5 and kc_status == "AHEAD" and xmult_owned >= 1)))
+        )
         if is_endless and ENDLESS_JOKER_BONUS[okey] then
             local eb = ENDLESS_JOKER_BONUS[okey]
+            -- Gate slow/greedy Endless pieces behind endless_ready so Ante 1-5 survival never gets thrown!
             if okey == "j_dusk" or okey == "j_sock_and_buskin" or okey == "j_hack" then
-                eb = has_card_trigger and eb or 0
+                eb = (has_card_trigger and (endless_ready or jinfo.by_key["j_photograph"] or jinfo.by_key["j_triboulet"])) and eb or 0
             elseif okey == "j_mime" then
-                eb = has_held_trigger and eb or (kc_status == "AHEAD" and 12 or 0)
+                eb = (endless_ready and has_held_trigger) and eb or ((endless_ready and kc_status == "AHEAD") and 12 or 0)
             elseif okey == "j_troubadour" then
-                eb = (hands_per_rd >= 4 and (jinfo.has_baron or jinfo.has_mime) and deck_stats and (deck_stats.kings >= 7 or deck_stats.steel >= 4)) and eb or 0
+                eb = (endless_ready and hands_per_rd >= 4 and (jinfo.has_baron or jinfo.has_mime) and deck_stats and (deck_stats.kings >= 7 or deck_stats.steel >= 4)) and eb or 0
             elseif okey == "j_juggler" or okey == "j_turtle_bean" then
-                eb = (has_held_trigger or hand_size <= 7) and eb or 0
+                eb = (endless_ready and (has_held_trigger or hand_size <= 7)) and eb or 0
             elseif okey == "j_ring_master" then
-                eb = (has_copy_target and kc_status == "AHEAD" and dollars >= 30) and eb or 0
+                eb = (endless_ready and has_copy_target and kc_status == "AHEAD" and dollars >= 30) and eb or 0
             elseif okey == "j_dna" or okey == "j_invisible" or okey == "j_diet_cola" then
-                eb = (kc_status ~= "BEHIND" and not all_in) and eb or 0
+                eb = (endless_ready and kc_status ~= "BEHIND" and not all_in) and eb or 0
             elseif okey == "j_baron" or okey == "j_idol" then
-                eb = (ante >= 4 or kc_status == "AHEAD" or (deck_stats and (deck_stats.kings >= 6 or deck_stats.max_rank >= 7))) and eb or 12
+                eb = (endless_ready or (deck_stats and (deck_stats.kings >= 7 or deck_stats.max_rank >= 8))) and eb or 0
             end
             if eb > 0 then
                 strat_val = strat_val + eb
@@ -2161,11 +2407,20 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
         end
 
         if not is_neg and #sellable > 0 and ((not can_direct_slot) or (not can_direct_cash)) then
-            -- Test swapping the 3 weakest sellable Jokers
+            -- Test swapping the 3 weakest eligible sellable Jokers.
+            -- CRITICAL: selling a Negative Joker reduces card_limit by 1, so it frees ZERO Joker slots!
+            -- Only allow selling a Negative Joker when we ALREADY have a free slot (can_direct_slot) and need cash!
+            local elig_sellable = {}
+            for _, se in ipairs(sellable) do
+                local is_se_neg = se.card and se.card.edition and se.card.edition.negative
+                if can_direct_slot or not is_se_neg then
+                    elig_sellable[#elig_sellable + 1] = se
+                end
+            end
             local afforded_one = false
-            for idx = 1, math.min(3, #sellable) do
-                local old_j = sellable[idx].card
-                local old_strat = sellable[idx].strat
+            for idx = 1, math.min(3, #elig_sellable) do
+                local old_j = elig_sellable[idx].card
+                local old_strat = elig_sellable[idx].strat
                 local sell_val = tonumber(old_j.sell_cost) or 0
                 local net_spend = cost - sell_val
                 if dollars - net_spend >= bankrupt_at then
@@ -2176,7 +2431,7 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
 
                     local new_score = evaluate_lineup_fast(Engine, samples, lineup, true)
                     local pct_gain = ((new_score - base_score) / safe_base) * 100
-                    local score_pts = math.max(-100, math.min(180, pct_gain)) * pct_w + clear_points(lineup, EXPONENTIAL_CORE_JOKERS[okey] == true)
+                    local score_pts = math.max(-100, math.min(180, pct_gain)) * pct_w + clear_points(lineup, EXPONENTIAL_CORE_JOKERS[okey] == true, false)
                     local int_loss = is_pack and 0 or interest_penalty(dollars, math.max(0, net_spend))
                     local cost_pen = is_pack and 0 or (math.max(0, net_spend) * 1.8 + int_loss * 7.5 + save_penalty(net_spend))
                     local strat_diff = strat_val - old_strat * survival_mult
@@ -2196,9 +2451,9 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                 end
             end
             -- If a high-value carry (Blueprint/Brainstorm/xMult) still can't be afforded by selling 1 Joker,
-            -- check selling the 2 weakest sellable Jokers so we recommend selling the first one now!
-            if not is_pack and not afforded_one and not can_direct_cash and #sellable >= 2 and strat_val >= 60 then
-                local j1, j2 = sellable[1].card, sellable[2].card
+            -- check selling the 2 weakest eligible sellable Jokers so we recommend selling the first one now!
+            if not is_pack and not afforded_one and not can_direct_cash and #elig_sellable >= 2 and strat_val >= 60 then
+                local j1, j2 = elig_sellable[1].card, elig_sellable[2].card
                 local sv1, sv2 = tonumber(j1.sell_cost) or 0, tonumber(j2.sell_cost) or 0
                 local net_spend = cost - sv1 - sv2
                 if dollars - net_spend >= bankrupt_at then
@@ -2207,8 +2462,8 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
                     lineup[#lineup + 1] = offer
                     local new_score = evaluate_lineup_fast(Engine, samples, lineup, true)
                     local pct_gain = ((new_score - base_score) / safe_base) * 100
-                    local score_pts = math.max(-100, math.min(180, pct_gain)) * pct_w + clear_points(lineup, EXPONENTIAL_CORE_JOKERS[okey] == true)
-                    local net_val = score_pts + (strat_val - sellable[1].strat - sellable[2].strat) - math.max(0, net_spend) * 1.8 - 18
+                    local score_pts = math.max(-100, math.min(180, pct_gain)) * pct_w + clear_points(lineup, EXPONENTIAL_CORE_JOKERS[okey] == true, false)
+                    local net_val = score_pts + (strat_val - elig_sellable[1].strat - elig_sellable[2].strat) - math.max(0, net_spend) * 1.8 - 18
                     if score_pts >= 10 and net_val >= 25 then
                         local rec = {
                             type = "SWAP", buy_card = offer, buy_area = area, sell_card = j1, cost = cost, sell_val = sv1,
@@ -2225,9 +2480,10 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
     if not is_pack and PackAdvisor then
         local cons_limit = (G.consumeables and G.consumeables.config and G.consumeables.config.card_limit) or 2
         local non_joker_best = evaluate_non_joker_shop_items(Engine, PackAdvisor, dollars, bankrupt_at, ante, free_slots, jinfo, save_penalty, level_points, {
-            kc_status = kc_status, boss_clear_p = boss_clear_p, missing_xmult = missing.xmult,
+            kc_status = kc_status, boss_clear_p = boss_clear_p, next_blind_p = next_blind_p, missing_xmult = missing.xmult,
             no_interest = no_interest, all_in = all_in, before_boss = before_boss, is_endless = is_endless,
-            low_income_deck = (hands_per_rd <= 3) or (cons_limit <= 1), stake = stake,
+            low_income_deck = (hands_per_rd <= 3) or (cons_limit <= 1), stake = stake, int_cap = int_cap,
+            exp_core_count = exp_core_count, xmult_owned = xmult_owned,
         })
         if non_joker_best and (not best_rec or non_joker_best.net_val > best_rec.net_val) then
             best_rec = non_joker_best
@@ -2265,9 +2521,22 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             best_rec = nil
         elseif best_rec.type == "PICK" and best_rec.buy_card and best_rec.buy_card.ability then
             local ab = best_rec.buy_card.ability
-            if ab.rental and ab.eternal and best_rec.net_val < 20 then
+            local pk = joker_key(best_rec.buy_card)
+            local pm = STRATEGIC_JOKERS[pk]
+            local is_pk_perm = (pm and (pm.cat == "xmult" or pm.cat == "copy"))
+                or (best_rec.buy_card.edition and best_rec.buy_card.edition.polychrome)
+                or pk == "j_green_joker" or pk == "j_ride_the_bus" or pk == "j_trousers"
+                or pk == "j_square" or pk == "j_wee" or pk == "j_runner" or pk == "j_burnt"
+                or pk == "j_hanging_chad" or pk == "j_sock_and_buskin" or pk == "j_mime"
+                or pk == "j_dusk" or pk == "j_hack" or pk == "j_trading"
+            local is_pk_xmult = (pm and (pm.cat == "xmult" or pm.cat == "copy"))
+                or (best_rec.buy_card.edition and best_rec.buy_card.edition.polychrome)
+                or pk == "j_hanging_chad" or pk == "j_sock_and_buskin" or pk == "j_mime" or pk == "j_dusk"
+            if ab.rental and ab.eternal and not is_pk_xmult and best_rec.net_val < 30 then
                 best_rec = nil
-            elseif ab.rental and dollars < 6 and best_rec.net_val < 8 then
+            elseif ab.eternal and not is_pk_perm and best_rec.net_val < 28 then
+                best_rec = nil -- Never permanently brick a Joker slot with Eternal junk from a Buffoon Pack!
+            elseif ab.rental and not HIGH_ECON_RENTAL_OK[pk] and not is_pk_xmult and best_rec.net_val < (dollars < 12 and 24 or 12) then
                 best_rec = nil
             end
         end
@@ -2332,22 +2601,34 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             local cash_floor = no_interest and 8 or int_cap
             -- Only keep extra Bull/Bootstraps reserve when we are actually comfortable for the Boss,
             -- and cap at $45 so Seed Money + Bootstraps doesn't freeze rerolling at $75!
-            if (jinfo.by_key["j_bull"] or jinfo.by_key["j_bootstraps"]) and (not boss_clear_p or boss_clear_p >= 0.70) then
-                cash_floor = math.min(45, (no_interest and 25 or int_cap) + 20)
+            if (jinfo.by_key["j_bull"] or jinfo.by_key["j_bootstraps"]) and (not boss_clear_p or boss_clear_p >= (ante >= 6 and 0.85 or 0.70)) then
+                local bull_cap = (ante >= 6 and not is_endless) and 35 or 45
+                cash_floor = math.min(bull_cap, (no_interest and 25 or int_cap) + 20)
             end
             if kc_status == "BEHIND" and ante >= 3 then
-                cash_floor = math.max(0, cash_floor - 15)
+                -- Keep $25 interest floor intact on safe Small/Big Blind shops in Antes 3-5 (reroll surplus
+                -- ABOVE $25!), and only break below $25 right before a threatening Boss, lethal next blind, or Ante 6+!
+                if before_boss or ante >= 6 or (next_blind_p and next_blind_p < 0.60) or stake < 5 then
+                    cash_floor = math.max(0, cash_floor - 15)
+                end
+            elseif before_boss and ante >= 3 and stake >= 5 and boss_clear_p and boss_clear_p < 0.72 then
+                -- Right before a high-stake Ante 3-7 Boss with shaky odds: don't die with $20-$28 unspent!
+                cash_floor = math.min(cash_floor, (xmult_owned < 1 or boss_clear_p < 0.58) and 5 or 15)
             elseif before_boss and ante >= 5 and boss_clear_p and boss_clear_p < 0.80 then
                 -- Right before an Ante 5-7 Boss with shaky odds: spend down to $15 (or $10 if <2 xMult)
                 cash_floor = math.min(cash_floor, (xmult_owned < 2) and 10 or 15)
+            elseif ante >= 6 and ante <= 8 and ((boss_clear_p and boss_clear_p < 0.88) or (next_blind_p and next_blind_p < 0.85)) then
+                -- Late-game Ante 6-8 survival: never die with $20-$50 sitting in the bank!
+                cash_floor = math.min(cash_floor, 10)
             end
             -- Interest above $25 (Seed Money / Money Tree) is only worth keeping while the run is genuinely AHEAD:
             -- otherwise dying with $50-$100 in the bank is the most common way rich runs are lost.
             if kc_status ~= "AHEAD" then
                 cash_floor = math.min(cash_floor, no_interest and 8 or 25)
             end
-            if is_endless and ante >= 9 and boss_clear_p and boss_clear_p < 0.80 then
-                cash_floor = math.min(cash_floor, boss_clear_p < 0.60 and 0 or 15)
+            if is_endless and ante >= 9 then
+                -- Never sit on $50-$100 Seed Money/Money Tree cash in Endless Ante 9+ while hunting Blueprint/Baron/Mime!
+                cash_floor = math.min(cash_floor, (boss_clear_p and boss_clear_p < 0.60) and 0 or ((boss_clear_p and boss_clear_p < 0.80) and 15 or 25))
             end
             -- xmult_hunt (opt-in experiment): reroll down to $15 while short of two xMult Jokers in antes 3-6.
             -- Measured 5 points WORSE over 400 paired runs: the lost interest costs more than the finds.
@@ -2375,14 +2656,18 @@ function ShopAdvisor.analyze(Engine, mode, PackAdvisor)
             end
 
             -- Leave enough cash to buy a Joker after rerolling when in non-final-ante survival mode
-            local min_post_reroll = (all_in and not last_ante) and 5 or 0
+            -- (except when literally about to face a lethal Boss and we have a sellable Joker to bridge the cost!)
+            local min_post_reroll = (all_in and not last_ante) and ((before_boss and boss_clear_p and boss_clear_p < 0.30 and #sellable > 0) and 2 or 5) or 0
             local want_reroll = (dollars - reroll_cost >= bankrupt_at) and (
                 (reroll_cost == 0)
                 -- two or more empty Joker slots: look for Jokers rather than bank interest
                 or (slot_fill and reroll_cost <= 8 and dollars - reroll_cost >= 10)
                 or (dollars - reroll_cost >= math.max(cash_floor, min_post_reroll) and reroll_cost <= reroll_cap)
                 or (jinfo.by_key["j_flash"] and dollars - reroll_cost >= math.max(10, cash_floor - 5))
-                or (kc_status == "BEHIND" and (free_slots > 0 or (ante >= 4 and boss_clear_p and boss_clear_p < 0.35)) and dollars - reroll_cost >= 6 and reroll_cost <= 9)
+                or (kc_status == "BEHIND"
+                    and (free_slots > 0 or (ante >= 4 and boss_clear_p and boss_clear_p < 0.35))
+                    and (stake < 5 or ante >= 4 or #current_jokers <= 1 or (free_slots > 0 and boss_clear_p and boss_clear_p < 0.35) or (next_blind_p and next_blind_p < 0.55))
+                    and dollars - reroll_cost >= 6 and reroll_cost <= 9)
             )
 
             if want_reroll then

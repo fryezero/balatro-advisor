@@ -176,7 +176,7 @@ end
 -- Build reusable turn environment ONCE per analysis
 -- blind_override: score as if this blind were active (a table with at least `name`), used to judge a
 -- lineup against a Boss before facing it
-function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, blind_override)
+function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, blind_override, hands_left_override)
     local compiled_jokers = {}
     local prob_mult = 1
     local has_four_fingers, has_shortcut, has_smeared, has_splash, has_pareidolia = false, false, false, false, false
@@ -287,7 +287,19 @@ function FastSim.make_env(jokers_list, discards_left_override, neutral_blind, bl
             -- Never inflate 0-discard runs, but cap stale full discards (e.g. 3/3 after an easy Big Blind)
             -- so Banner doesn't assume zero discards will be used against The Wall / The Water!
             eff_discards_left = (blind_name == "The Water") and 0 or math.min(eff_discards_left, math.max(0, base_d - 1))
+            -- If the lineup has Mystic Summit (+15 Mult at 0 discards) and not Banner/Delayed Grat, model 0 discards!
+            local has_ms, has_keep_d = false, false
+            for _, cj in ipairs(compiled_jokers) do
+                if not cj.debuff then
+                    if cj.key == "j_mystic_summit" then has_ms = true
+                    elseif cj.key == "j_banner" or cj.key == "j_delayed_grat" then has_keep_d = true end
+                end
+            end
+            if has_ms and not has_keep_d then eff_discards_left = 0 end
         end
+    end
+    if hands_left_override ~= nil then
+        eff_hands_left = hands_left_override
     end
     local card_sharp_blocked = (blind_name == "The Needle" or blind_name == "The Eye")
     -- future_ev (opt-in): expected values for Card Sharp, Acrobat and Loyalty Card and a mid-round deck
