@@ -97,6 +97,8 @@ BALATRO_ADVISOR = {
     delay_timer = 0,
     sig_poll_timer = 0,
     hud = nil,
+    mobile_dock = nil,
+    force_mobile_dock = false,
 }
 
 local function is_pack_mode(mode)
@@ -301,10 +303,34 @@ local function compute_state_signature(mode)
     return table.concat(parts, "|")
 end
 
+local function is_touch_ui()
+    return is_mobile or BALATRO_ADVISOR.force_mobile_dock == true
+end
+
+-- Measure open widescreen space to the right of Balatro's G.ROOM_ATTACH (e.g. ~4.0 tiles on iPhone 19.5:9)
+local function get_mobile_right_space()
+    if not is_touch_ui() then return 0 end
+    if not (love and love.graphics and love.graphics.getWidth and G and G.TILESIZE and G.TILESCALE and G.ROOM and G.TILE_W) then
+        return 0
+    end
+    local px_per_tile = G.TILESIZE * G.TILESCALE
+    if px_per_tile <= 0 then return 0 end
+    local screen_w = love.graphics.getWidth() / px_per_tile
+    return screen_w - (G.ROOM.T.x or 0) - G.TILE_W
+end
+
+local function use_mobile_side_dock()
+    return is_touch_ui() and get_mobile_right_space() >= 2.2
+end
+
 function BALATRO_ADVISOR.hide_hud()
     if BALATRO_ADVISOR.hud then
         pcall(function() BALATRO_ADVISOR.hud:remove() end)
         BALATRO_ADVISOR.hud = nil
+    end
+    if BALATRO_ADVISOR.mobile_dock then
+        pcall(function() BALATRO_ADVISOR.mobile_dock:remove() end)
+        BALATRO_ADVISOR.mobile_dock = nil
     end
 end
 
@@ -314,9 +340,9 @@ end
 local function hk(src, text)
     local a = QA.armed
     if a and a.src == src then
-        return (is_mobile and "TAP: " or "[Space] ") .. tostring(a.label or text)
+        return (is_touch_ui() and "TAP: " or "[Space] ") .. tostring(a.label or text)
     end
-    if is_mobile then return text end
+    if is_touch_ui() then return text end
     local k = QA.key_for(src)
     return (k and ("[" .. k .. "] ") or "") .. text
 end
@@ -504,11 +530,13 @@ local function build_shop_hud_definition(res)
         }
     end
 
-    rows[#rows + 1] = {
-        n = G.UIT.R,
-        config = { align = "cm", padding = 0.03 },
-        nodes = btn_nodes,
-    }
+    if not use_mobile_side_dock() then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.03 },
+            nodes = btn_nodes,
+        }
+    end
 
     return {
         n = G.UIT.ROOT,
@@ -549,46 +577,48 @@ local function build_pack_hud_definition(res)
             },
         }
 
-        if res.action == "PICK" and res.pick_card then
-            local lbl = hk("pick", (res.is_death and has_targets) and "Align Death"
-                or (has_targets and "Prep" or "Focus"))
+        if not use_mobile_side_dock() then
+            if res.action == "PICK" and res.pick_card then
+                local lbl = hk("pick", (res.is_death and has_targets) and "Align Death"
+                    or (has_targets and "Prep" or "Focus"))
+                top_cols[#top_cols + 1] = {
+                    n = G.UIT.C,
+                    config = {
+                        align = "cm",
+                        colour = G.C.GREEN,
+                        r = 0.08,
+                        padding = 0.045,
+                        minw = 1.05,
+                        emboss = 0.03,
+                        button = "advisor_arm_pick",
+                        hover = true,
+                    },
+                    nodes = {
+                        { n = G.UIT.T, config = { text = lbl, scale = 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                    },
+                }
+            end
+
+            local extra_btn = extra_step_button(0.27, 0.045)
+            if extra_btn then top_cols[#top_cols + 1] = extra_btn end
+
             top_cols[#top_cols + 1] = {
                 n = G.UIT.C,
                 config = {
                     align = "cm",
-                    colour = G.C.GREEN,
+                    colour = G.C.GREY,
                     r = 0.08,
                     padding = 0.045,
-                    minw = 1.05,
+                    minw = is_mobile and 0.60 or 0.42,
                     emboss = 0.03,
-                    button = "advisor_arm_pick",
+                    button = "advisor_toggle_collapse",
                     hover = true,
                 },
                 nodes = {
-                    { n = G.UIT.T, config = { text = lbl, scale = 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                    { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
                 },
             }
         end
-
-        local extra_btn = extra_step_button(0.27, 0.045)
-        if extra_btn then top_cols[#top_cols + 1] = extra_btn end
-
-        top_cols[#top_cols + 1] = {
-            n = G.UIT.C,
-            config = {
-                align = "cm",
-                colour = G.C.GREY,
-                r = 0.08,
-                padding = 0.045,
-                minw = is_mobile and 0.60 or 0.42,
-                emboss = 0.03,
-                button = "advisor_toggle_collapse",
-                hover = true,
-            },
-            nodes = {
-                { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
-            },
-        }
 
         local rows = {
             { n = G.UIT.R, config = { align = "cm", padding = 0.02 }, nodes = top_cols },
@@ -684,11 +714,13 @@ local function build_pack_hud_definition(res)
         }
     end
 
-    rows[#rows + 1] = {
-        n = G.UIT.R,
-        config = { align = "cm", padding = 0.03 },
-        nodes = btn_nodes,
-    }
+    if not use_mobile_side_dock() then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.03 },
+            nodes = btn_nodes,
+        }
+    end
 
     return {
         n = G.UIT.ROOT,
@@ -722,48 +754,50 @@ local function build_blind_select_hud_definition(res)
             },
         },
     }
-    if res.joker_opt and res.joker_opt.phase_label then
+    if not use_mobile_side_dock() then
+        if res.joker_opt and res.joker_opt.phase_label then
+            top_cols[#top_cols + 1] = {
+                n = G.UIT.C,
+                config = {
+                    align = "cm",
+                    colour = G.C.ORANGE,
+                    r = 0.08,
+                    padding = 0.045,
+                    minw = 1.25,
+                    emboss = 0.03,
+                    button = "advisor_sort_jokers",
+                    hover = true,
+                },
+                nodes = {
+                    { n = G.UIT.T, config = { text = (is_mobile and "" or "[3] ") .. res.joker_opt.phase_label, scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                },
+            }
+        end
+        local extra_btn = extra_step_button(0.27, 0.045)
+        if extra_btn then top_cols[#top_cols + 1] = extra_btn end
+
+        local mbtn_b = mode_toggle_button(0.25, 0.045)
+        if mbtn_b then top_cols[#top_cols + 1] = mbtn_b end
+        local sbtn_b = sync_button(0.25, 0.045)
+        if sbtn_b then top_cols[#top_cols + 1] = sbtn_b end
+
         top_cols[#top_cols + 1] = {
             n = G.UIT.C,
             config = {
                 align = "cm",
-                colour = G.C.ORANGE,
+                colour = G.C.GREY,
                 r = 0.08,
                 padding = 0.045,
-                minw = 1.25,
+                minw = is_mobile and 0.60 or 0.42,
                 emboss = 0.03,
-                button = "advisor_sort_jokers",
+                button = "advisor_toggle_collapse",
                 hover = true,
             },
             nodes = {
-                { n = G.UIT.T, config = { text = (is_mobile and "" or "[3] ") .. res.joker_opt.phase_label, scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
             },
         }
     end
-    local extra_btn = extra_step_button(0.27, 0.045)
-    if extra_btn then top_cols[#top_cols + 1] = extra_btn end
-
-    local mbtn_b = mode_toggle_button(0.25, 0.045)
-    if mbtn_b then top_cols[#top_cols + 1] = mbtn_b end
-    local sbtn_b = sync_button(0.25, 0.045)
-    if sbtn_b then top_cols[#top_cols + 1] = sbtn_b end
-
-    top_cols[#top_cols + 1] = {
-        n = G.UIT.C,
-        config = {
-            align = "cm",
-            colour = G.C.GREY,
-            r = 0.08,
-            padding = 0.045,
-            minw = is_mobile and 0.60 or 0.42,
-            emboss = 0.03,
-            button = "advisor_toggle_collapse",
-            hover = true,
-        },
-        nodes = {
-            { n = G.UIT.T, config = { text = is_mobile and "Hide" or "[H]", scale = 0.26, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
-        },
-    }
 
     local rows = {
         { n = G.UIT.R, config = { align = "cm", padding = 0.02 }, nodes = top_cols },
@@ -1173,11 +1207,13 @@ local function build_hud_definition()
         }
     end
 
-    rows[#rows + 1] = {
-        n = G.UIT.R,
-        config = { align = "cm", padding = 0.04 },
-        nodes = btn_nodes,
-    }
+    if not use_mobile_side_dock() then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.04 },
+            nodes = btn_nodes,
+        }
+    end
 
     return {
         n = G.UIT.ROOT,
@@ -1194,30 +1230,385 @@ local function build_hud_definition()
     }
 end
 
+-- Build a large, thumb-friendly vertical button for the mobile right-side control dock
+local function make_dock_button(label, sublabel, colour, button_fn, width, height, text_scale)
+    local text_rows = {
+        {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.01 },
+            nodes = {
+                { n = G.UIT.T, config = { text = label, scale = text_scale or 0.35, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            },
+        },
+    }
+    if sublabel and sublabel ~= "" then
+        text_rows[#text_rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.01 },
+            nodes = {
+                { n = G.UIT.T, config = { text = sublabel, scale = 0.24, colour = G.C.UI.TEXT_LIGHT } },
+            },
+        }
+    end
+    return {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = colour,
+            r = 0.14,
+            padding = 0.09,
+            minw = width,
+            minh = height,
+            emboss = 0.06,
+            button = button_fn,
+            hover = true,
+        },
+        nodes = text_rows,
+    }
+end
+
+local function trim_dock_label(s, max_len)
+    s = tostring(s or "")
+    if #s <= max_len then return s end
+    return string.sub(s, 1, max_len - 1) .. "."
+end
+
+-- Right-side Mobile Thumb Control Dock: large, impossible-to-mis-tap vertical controls
+-- living in the open widescreen margin to the right of Balatro's game board.
+local function build_mobile_dock_definition(mode, res, dock_w)
+    local btn_w = math.max(1.95, dock_w - 0.34)
+    local has_sync = (SaveSync and SaveSync.is_configured()) == true
+    local rows = {}
+
+    if BALATRO_ADVISOR.collapsed then
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.05 },
+            nodes = {
+                make_dock_button("Show", "Advisor", G.C.BLUE, "advisor_toggle_collapse", btn_w, 0.92, 0.36),
+            },
+        }
+        if has_sync then
+            rows[#rows + 1] = {
+                n = G.UIT.R,
+                config = { align = "cm", padding = 0.05 },
+                nodes = {
+                    make_dock_button("Sync", nil, G.C.GREEN, "advisor_sync_now", btn_w, 0.70, 0.31),
+                },
+            }
+        end
+        return {
+            n = G.UIT.ROOT,
+            config = {
+                align = "cm",
+                colour = G.C.DYN_UI.DARK,
+                outline = 1,
+                outline_colour = G.C.DYN_UI.BOSS_MAIN,
+                r = 0.16,
+                padding = 0.10,
+                emboss = 0.06,
+            },
+            nodes = rows,
+        }
+    end
+
+    local actions = {}
+    local function add_action(item)
+        actions[#actions + 1] = item
+    end
+
+    if res and not res.error then
+        if mode == "HAND" then
+            if res.cons_rec then
+                local cr = res.cons_rec
+                add_action({
+                    primary = (res.action == "USE_CONSUMABLE"),
+                    src = "cons",
+                    label = trim_dock_label((cr.urgent and "Use " or "Prep ") .. tostring(cr.name or "Item"), 15),
+                    colour = cr.urgent and G.C.PURPLE or G.C.BOOSTER,
+                    button = "advisor_arm_cons",
+                })
+            end
+            if res.best_play and res.best_play.cards and #res.best_play.cards > 0 then
+                local is_play_primary = (res.action == "PLAY")
+                    or (res.action ~= "DISCARD" and res.action ~= "USE_CONSUMABLE"
+                        and res.action ~= "FARM_DISCARD" and res.action ~= "FARM_PLAY"
+                        and res.action ~= "DIG_PLAY")
+                local plbl = (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and "Win Now"
+                    or (res.card_opt and "Play +Order" or "Best Play")
+                add_action({
+                    primary = is_play_primary,
+                    src = "play",
+                    label = plbl,
+                    colour = (res.action == "PLAY") and G.C.GREEN or G.C.BLUE,
+                    button = "advisor_arm_play",
+                })
+            end
+            if (res.action == "FARM_DISCARD" or res.action == "FARM_PLAY") and res.farm_rec then
+                local flbl = (res.action == "FARM_DISCARD")
+                    and ("Farm Disc (" .. #res.farm_rec.cards .. ")")
+                    or ("Farm Play (" .. #res.farm_rec.cards .. ")")
+                add_action({
+                    primary = true,
+                    src = "second",
+                    label = flbl,
+                    colour = G.C.GOLD,
+                    button = "advisor_arm_second",
+                })
+            elseif res.action == "DIG_PLAY" and res.best_dig then
+                add_action({
+                    primary = true,
+                    src = "second",
+                    label = "Dig Play (" .. #res.best_dig.cards .. ")",
+                    colour = G.C.PURPLE,
+                    button = "advisor_arm_second",
+                })
+            elseif res.best_discard and res.best_discard.discards and #res.best_discard.discards > 0 and (res.discards_left or 0) > 0 then
+                add_action({
+                    primary = (res.action == "DISCARD"),
+                    src = "second",
+                    label = "Discard (" .. #res.best_discard.discards .. ")",
+                    colour = (res.action == "DISCARD") and G.C.RED or G.C.MULT,
+                    button = "advisor_arm_second",
+                })
+            end
+            if res.joker_opt then
+                add_action({
+                    primary = false,
+                    utility = true,
+                    src = nil,
+                    label = trim_dock_label(res.joker_opt.phase_label or "Sort Jokers", 15),
+                    colour = G.C.ORANGE,
+                    button = "advisor_sort_jokers",
+                })
+            end
+        elseif mode == "SHOP" or mode == "BUFFOON_PACK" then
+            if res.sell_card then
+                add_action({
+                    primary = (res.action == "SWAP" or res.action == "SELL"),
+                    src = "sell",
+                    label = (res.action == "SWAP") and "Sell First" or "Sell Joker",
+                    colour = G.C.RED,
+                    button = "advisor_arm_sell",
+                })
+            end
+            if res.buy_card then
+                add_action({
+                    primary = (res.action == "BUY" or (res.is_pack and res.action ~= "SWAP" and res.action ~= "SELL")),
+                    src = "buy",
+                    label = res.is_pack and "Pick Joker" or "Focus Buy",
+                    colour = G.C.GREEN,
+                    button = "advisor_arm_buy",
+                })
+            end
+            local step = QA.extra_step()
+            if step then
+                add_action({
+                    primary = (res.action == "REROLL" or res.action == "SKIP" or (not res.buy_card and not res.sell_card)),
+                    src = "extra",
+                    label = trim_dock_label(step.label or "Continue", 15),
+                    colour = G.C.BLUE,
+                    button = "advisor_arm_recommended",
+                })
+            end
+            if res.joker_opt then
+                add_action({
+                    primary = false,
+                    utility = true,
+                    src = nil,
+                    label = trim_dock_label(res.joker_opt.phase_label or "Sort Jokers", 15),
+                    colour = G.C.ORANGE,
+                    button = "advisor_sort_jokers",
+                })
+            end
+        elseif mode == "BLIND_SELECT" then
+            local step = QA.extra_step()
+            if step then
+                local col = G.C.GREEN
+                if res.action == "SKIP_TAG" then col = G.C.ORANGE
+                elseif res.action == "REROLL_BOSS" or res.action == "WARN_BOSS" then col = G.C.RED end
+                add_action({
+                    primary = true,
+                    src = "extra",
+                    label = trim_dock_label(step.label or "Select Blind", 15),
+                    colour = col,
+                    button = "advisor_arm_recommended",
+                })
+            end
+            if res.joker_opt and res.joker_opt.phase_label then
+                add_action({
+                    primary = false,
+                    utility = true,
+                    src = nil,
+                    label = trim_dock_label(res.joker_opt.phase_label, 15),
+                    colour = G.C.ORANGE,
+                    button = "advisor_sort_jokers",
+                })
+            end
+        else
+            -- Arcana / Celestial / Spectral / Standard booster packs
+            local has_targets = res.targets and #res.targets > 0
+            if res.action == "PICK" and res.pick_card then
+                local plbl = (res.is_death and has_targets) and "Align Death"
+                    or (has_targets and "Prep Pick" or "Focus Pick")
+                add_action({
+                    primary = true,
+                    src = "pick",
+                    label = plbl,
+                    colour = G.C.GREEN,
+                    button = "advisor_arm_pick",
+                })
+            end
+            local step = QA.extra_step()
+            if step then
+                add_action({
+                    primary = (res.action == "SKIP"),
+                    src = "extra",
+                    label = trim_dock_label(step.label or "Skip Pack", 15),
+                    colour = G.C.BLUE,
+                    button = "advisor_arm_recommended",
+                })
+            end
+        end
+    end
+
+    -- Promote the #1 recommended (primary) action to the top of the right thumb dock
+    local ordered = {}
+    for _, a in ipairs(actions) do
+        if a.primary then ordered[#ordered + 1] = a end
+    end
+    for _, a in ipairs(actions) do
+        if not a.primary and not a.utility then ordered[#ordered + 1] = a end
+    end
+    for _, a in ipairs(actions) do
+        if not a.primary and a.utility then ordered[#ordered + 1] = a end
+    end
+
+    for idx, item in ipairs(ordered) do
+        local is_hero = (idx == 1 and item.primary)
+        local is_armed = (item.src ~= nil and QA.armed ~= nil and QA.armed.src == item.src)
+        local lbl = item.label
+        local sub = nil
+        local col = item.colour
+        if is_armed then
+            lbl = "TAP: " .. trim_dock_label(QA.armed.label or item.label, 11)
+            sub = "Tap to confirm"
+            col = G.C.GREEN
+        elseif is_hero then
+            sub = "Recommended"
+        end
+        local h = is_hero and 1.12 or (item.utility and 0.74 or 0.86)
+        local sc = is_hero and 0.37 or (item.utility and 0.31 or 0.34)
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.06 },
+            nodes = {
+                make_dock_button(lbl, sub, col, item.button, btn_w, h, sc),
+            },
+        }
+    end
+
+    -- Utility row: Ante8/Endless + Sync (side by side, big thumb targets)
+    local is_end = (mod_config.goal_mode == "ENDLESS")
+    local mode_lbl = is_end and "Endless" or "Ante8"
+    local mode_col = is_end and G.C.PURPLE or G.C.BLUE
+    if has_sync then
+        local half_w = (btn_w - 0.10) * 0.5
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.06 },
+            nodes = {
+                make_dock_button(mode_lbl, nil, mode_col, "advisor_toggle_goal_mode", half_w, 0.68, 0.29),
+                { n = G.UIT.C, config = { minw = 0.10 } },
+                make_dock_button("Sync", nil, G.C.GREEN, "advisor_sync_now", half_w, 0.68, 0.29),
+            },
+        }
+    else
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.06 },
+            nodes = {
+                make_dock_button("Mode: " .. mode_lbl, nil, mode_col, "advisor_toggle_goal_mode", btn_w, 0.68, 0.30),
+            },
+        }
+    end
+
+    -- Bottom Hide button (always easy to tap, cleanly separated from Play/Discard)
+    rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.05 },
+        nodes = {
+            make_dock_button("Hide", nil, G.C.GREY, "advisor_toggle_collapse", btn_w, 0.60, 0.29),
+        },
+    }
+
+    return {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.DYN_UI.BOSS_MAIN,
+            r = 0.16,
+            padding = 0.11,
+            emboss = 0.06,
+        },
+        nodes = rows,
+    }
+end
+
 function BALATRO_ADVISOR.render_hud()
     BALATRO_ADVISOR.hide_hud()
     local mode = get_active_mode()
     if not mode or not G.jokers then return end
 
-    local y_off = 0.42
-    if mode == "SHOP" then
-        y_off = 0.12
-    elseif mode == "BLIND_SELECT" then
-        y_off = 0.02
-    elseif mode == "TAROT_PACK" or mode == "SPECTRAL_PACK" then
-        y_off = -0.05
-    elseif is_pack_mode(mode) then
-        y_off = 0.25
+    local side_dock = use_mobile_side_dock()
+
+    -- On widescreen mobile, expand Balatro's collision hash margin so touches in the right dock always register
+    if side_dock and G then
+        G.DRAW_HASH_BUFF = math.max(G.DRAW_HASH_BUFF or 2, 8)
     end
-    BALATRO_ADVISOR.hud = UIBox {
-        definition = build_hud_definition(),
-        config = {
-            align = "bm",
-            offset = { x = 0, y = y_off },
-            major = G.jokers,
-            bond = "Weak",
-        },
-    }
+
+    -- Center info banner (hidden completely when collapsed in mobile side-dock mode for 0% board clutter)
+    if not (side_dock and BALATRO_ADVISOR.collapsed) then
+        local y_off = 0.42
+        if mode == "SHOP" then
+            y_off = 0.12
+        elseif mode == "BLIND_SELECT" then
+            y_off = 0.02
+        elseif mode == "TAROT_PACK" or mode == "SPECTRAL_PACK" then
+            y_off = -0.05
+        elseif is_pack_mode(mode) then
+            y_off = 0.25
+        end
+        BALATRO_ADVISOR.hud = UIBox {
+            definition = build_hud_definition(),
+            config = {
+                align = "bm",
+                offset = { x = 0, y = y_off },
+                major = G.jokers,
+                bond = "Weak",
+            },
+        }
+    end
+
+    -- Right-side Mobile Thumb Control Dock (lives in the open widescreen margin outside G.ROOM_ATTACH)
+    if side_dock and G.ROOM_ATTACH then
+        local right_space = get_mobile_right_space()
+        local dock_w = BALATRO_ADVISOR.collapsed
+            and math.min(2.45, math.max(2.00, right_space - 0.90))
+            or math.min(3.10, math.max(2.25, right_space - 0.72))
+        local x_off = math.max(0.14, (right_space - dock_w - 0.24) * 0.36)
+        BALATRO_ADVISOR.mobile_dock = UIBox {
+            definition = build_mobile_dock_definition(mode, BALATRO_ADVISOR.result, dock_w),
+            config = {
+                align = "cr",
+                offset = { x = x_off, y = 0 },
+                major = G.ROOM_ATTACH,
+                bond = "Weak",
+            },
+        }
+    end
 end
 
 -- Reorder played cards left-to-right in G.hand.cards when order matters (Hanging Chad / Photograph / Death)
@@ -1401,10 +1792,13 @@ G.FUNCS.advisor_toggle_goal_mode = function(e)
     save_config(mod_config)
     BALATRO_ADVISOR.last_sig = nil
     play_sound("button")
+    if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then
+        BALATRO_ADVISOR.render_hud()
+    end
     if mod_config.goal_mode == "ENDLESS" then
-        BALATRO_ADVISOR.show_toast("MODE: ENDLESS HIGH-SCORE", is_mobile and "Chasing billions/trillions" or "Chasing billions/trillions  |  [M] to switch", G.C.PURPLE, 1.8)
+        BALATRO_ADVISOR.show_toast("MODE: ENDLESS HIGH-SCORE", is_touch_ui() and "Chasing billions/trillions" or "Chasing billions/trillions  |  [M] to switch", G.C.PURPLE, 1.8)
     else
-        BALATRO_ADVISOR.show_toast("MODE: ANTE 8 WIN", is_mobile and "Consistent Ante 8 / Stake wins" or "Consistent Ante 8 / Stake wins  |  [M] to switch", G.C.BLUE, 1.8)
+        BALATRO_ADVISOR.show_toast("MODE: ANTE 8 WIN", is_touch_ui() and "Consistent Ante 8 / Stake wins" or "Consistent Ante 8 / Stake wins  |  [M] to switch", G.C.BLUE, 1.8)
     end
 end
 
@@ -1581,7 +1975,9 @@ QA.init({
     focus = focus_card_in_area,
     sort_jokers = apply_joker_order,
     render = function()
-        if BALATRO_ADVISOR.hud and not BALATRO_ADVISOR.headless then BALATRO_ADVISOR.render_hud() end
+        if (BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock) and not BALATRO_ADVISOR.headless then
+            BALATRO_ADVISOR.render_hud()
+        end
     end,
     -- is the advice on screen for the state the game is in right now?
     fresh = function(mode)
@@ -1596,7 +1992,7 @@ QA.init({
 -- Panel buttons: clicking one preselects its step, exactly like its hotkey.
 -- On touch devices (iOS/Android), tapping an already-armed button confirms it directly!
 local function arm_or(src, fallback)
-    if is_mobile and QA.armed and QA.armed.src == src then
+    if is_touch_ui() and QA.armed and QA.armed.src == src then
         QA.confirm()
         return
     end
@@ -1621,7 +2017,7 @@ G.FUNCS.advisor_arm_buy = function(e) arm_or("buy", G.FUNCS.advisor_focus_buy) e
 G.FUNCS.advisor_arm_sell = function(e) arm_or("sell", G.FUNCS.advisor_focus_sell) end
 G.FUNCS.advisor_arm_pick = function(e) arm_or("pick", G.FUNCS.advisor_prep_pack_pick) end
 G.FUNCS.advisor_arm_recommended = function(e)
-    if is_mobile and QA.armed and QA.armed.src == "extra" then
+    if is_touch_ui() and QA.armed and QA.armed.src == "extra" then
         QA.confirm()
         return
     end
@@ -1732,7 +2128,7 @@ function Game:update(dt)
     end
 
     if not mod_config.enabled then
-        if BALATRO_ADVISOR.hud then BALATRO_ADVISOR.hide_hud() end
+        if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then BALATRO_ADVISOR.hide_hud() end
         BALATRO_ADVISOR.co = nil
         return
     end
@@ -1740,7 +2136,7 @@ function Game:update(dt)
     local mode = get_active_mode()
     if not mode then
         QA.reset()
-        if BALATRO_ADVISOR.hud then
+        if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then
             BALATRO_ADVISOR.hide_hud()
         end
         BALATRO_ADVISOR.mode = nil
