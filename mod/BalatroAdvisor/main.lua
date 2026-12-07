@@ -72,6 +72,8 @@ local ConsumableAdvisor = load_mod_file("consumable_advisor.lua")
 local PackAdvisor = load_mod_file("pack_advisor.lua")
 local BlindAdvisor = load_mod_file("blind_advisor.lua")
 local QA = load_mod_file("quick_actions.lua")
+local ok_sync, SaveSync = pcall(load_mod_file, "save_sync.lua")
+if not ok_sync then SaveSync = nil end
 
 Engine.set_fast_sim(FastSim)
 Engine.set_config(mod_config)
@@ -84,6 +86,7 @@ BALATRO_ADVISOR = {
     pack = PackAdvisor,
     blind = BlindAdvisor,
     quick = QA,
+    save_sync = SaveSync,
     config = mod_config,
     result = nil,
     mode = nil, -- "HAND", "BLIND_SELECT", "SHOP", "BUFFOON_PACK", "TAROT_PACK", "PLANET_PACK", "SPECTRAL_PACK", "STANDARD_PACK"
@@ -339,6 +342,26 @@ local function mode_toggle_button(scale, padding)
     }
 end
 
+local function sync_button(scale, padding)
+    if not (SaveSync and SaveSync.is_configured()) then return nil end
+    return {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = G.C.GREEN,
+            r = 0.1,
+            padding = padding or 0.06,
+            minw = 0.65,
+            emboss = 0.04,
+            button = "advisor_sync_now",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = "Sync", scale = scale or 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+end
+
 -- Button for a recommended step that has no button of its own (reroll, next round, skip, play blind)
 local function extra_step_button(scale, padding)
     local step, is_armed = QA.extra_step()
@@ -441,6 +464,8 @@ local function build_shop_hud_definition(res)
 
     local mbtn = mode_toggle_button(0.27, 0.06)
     if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+    local sbtn = sync_button(0.27, 0.06)
+    if sbtn then btn_nodes[#btn_nodes + 1] = sbtn end
 
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
@@ -619,6 +644,8 @@ local function build_pack_hud_definition(res)
 
     local mbtn = mode_toggle_button(0.27, 0.06)
     if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+    local sbtn = sync_button(0.27, 0.06)
+    if sbtn then btn_nodes[#btn_nodes + 1] = sbtn end
 
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
@@ -718,6 +745,8 @@ local function build_blind_select_hud_definition(res)
 
     local mbtn_b = mode_toggle_button(0.25, 0.045)
     if mbtn_b then top_cols[#top_cols + 1] = mbtn_b end
+    local sbtn_b = sync_button(0.25, 0.045)
+    if sbtn_b then top_cols[#top_cols + 1] = sbtn_b end
 
     top_cols[#top_cols + 1] = {
         n = G.UIT.C,
@@ -1084,6 +1113,8 @@ local function build_hud_definition()
 
     local mbtn_h = mode_toggle_button(0.27, 0.07)
     if mbtn_h then btn_nodes[#btn_nodes + 1] = mbtn_h end
+    local sbtn_h = sync_button(0.27, 0.07)
+    if sbtn_h then btn_nodes[#btn_nodes + 1] = sbtn_h end
 
     btn_nodes[#btn_nodes + 1] = {
         n = G.UIT.C,
@@ -1354,6 +1385,13 @@ function BALATRO_ADVISOR.show_toast(title, subtitle, accent_colour, duration)
         local now_t = love and love.timer and love.timer.getTime() or 0
         BALATRO_ADVISOR.toast_until = now_t + (duration or 1.8)
     end
+end
+
+G.FUNCS.advisor_sync_now = function(e)
+    if not (SaveSync and SaveSync.is_configured()) then return end
+    play_sound("button")
+    BALATRO_ADVISOR.show_toast("SYNCING STEAM SAVE...", nil, G.C.BLUE, 1.4)
+    SaveSync.request_sync("two_way", true)
 end
 
 -- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M] (or Mode button on mobile)!
@@ -1685,6 +1723,12 @@ function Game:update(dt)
         if now_t >= (BALATRO_ADVISOR.toast_until or 0) then
             BALATRO_ADVISOR.hide_toast()
         end
+    end
+
+    if SaveSync then
+        SaveSync.update(dt, function(msg, col)
+            BALATRO_ADVISOR.show_toast(msg, nil, col, 2.2)
+        end)
     end
 
     if not mod_config.enabled then

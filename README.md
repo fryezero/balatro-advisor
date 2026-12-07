@@ -117,12 +117,23 @@ WINEDLLOVERRIDES="winmm=n,b" %command%
 ```
 Then launch **Balatro** normally from Steam.
 
-### iOS (iPhone / iPad `.ipa` Sideload)
+### iOS (iPhone / iPad `.ipa` Sideload + Two-Way Mac Steam Save Sync)
 Build a standalone sideloadable `.ipa` with Balatro Advisor v5.0.0 embedded directly inside `game.love` (no jailbreak, no Lovely/SMODS dylib needed; includes touch-native double-tap-to-confirm buttons and a tappable `Ante8` / `Endless` mode toggle):
 ```bash
 python3 ./scripts/build_ios_ipa.py --out ./Balatro-Advisor.ipa
 ```
-Then sideload `Balatro-Advisor.ipa` onto your iPhone/iPad with **Sideloadly**, **AltStore**, **SideStore**, **LiveContainer**, **Feather**, or **ESign**.
+To share your **Steam save** between Mac and iPhone over local Wi-Fi (automatic two-way sync on launch, app resume, and save, with rolling backups in `SyncBackups/`):
+```bash
+# 1. Install & start the lightweight macOS background sync daemon (auto-generates a local token)
+python3 ./scripts/save_sync_server.py --install-launchagent
+
+# 2. Build the IPA pre-seeded with your current Steam save + LAN sync config
+python3 ./scripts/build_ios_ipa.py \
+  --out ./Balatro-Advisor.ipa \
+  --seed-save "$HOME/Library/Application Support/Balatro" \
+  --sync-config "$HOME/.config/balatro-advisor-sync/config.json"
+```
+Then sideload `Balatro-Advisor.ipa` onto your iPhone/iPad with **Sideloadly**, **AltStore**, **SideStore**, **LiveContainer**, **Feather**, or **ESign**, and tap **Allow** on the iOS Local Network prompt. Close Balatro on Mac before syncing progress from iPhone so Steam Cloud stays cleanly in sync.
 
 ### Updating Just the Mod Later
 ```bash
@@ -143,6 +154,7 @@ mod/BalatroAdvisor/
 ├── config.lua               # Persistent user config (Ante8/Endless, Safe-Farm, BP Micro)
 ├── main.lua                 # HUD, hotkeys, Config UI, background analysis runner
 ├── quick_actions.lua        # [1] preselect / [Space] confirm: maps each recommendation to a game button
+├── save_sync.lua            # Optional background two-way LAN Steam save sync & pre-seed importer (iOS)
 ├── fast_sim.lua             # The scoring engine: every vanilla Joker, card effect and Boss Blind
 ├── advisor_engine.lua       # Play/discard decisions, round solver, Joker ordering, The Mouth planning
 ├── blind_advisor.lua        # Blind Select: Skip Tag vs Play, Boss threat, Joker order before a blind
@@ -157,7 +169,9 @@ scripts/
 ├── install.sh               # macOS & Linux/Steam Deck one-command installer
 ├── install.ps1              # Windows one-command installer (no Python needed)
 ├── patch_smods.py           # Idempotent Steamodded utils.lua crash fix + achievements config
-└── create_macos_launcher.sh # Builds ~/Applications/Balatro Modded.app
+├── create_macos_launcher.sh # Builds ~/Applications/Balatro Modded.app
+├── build_ios_ipa.py         # Builds sideloadable standalone iOS .ipa from Steam Balatro.love
+└── save_sync_server.py      # Lightweight LAN two-way Steam save sync server (macOS LaunchAgent)
 
 patches/
 └── smods-utils-nil-hole.patch

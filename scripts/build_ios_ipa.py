@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 IOS_BASE_IPA_URL = (
@@ -41,6 +45,7 @@ ADVISOR_FILES = [
     "pack_advisor.lua",
     "blind_advisor.lua",
     "quick_actions.lua",
+    "save_sync.lua",
     "main.lua",
     "config.lua",
 ]
@@ -95,7 +100,52 @@ def ensure_base_ipa(cache_path: Path, explicit: str | None) -> Path:
     return cache_path
 
 
-def patch_game_tree(game_dir: Path, mod_dir: Path, disable_crt: bool = False) -> None:
+def crc32_hex(data: bytes) -> str:
+    return f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
+
+
+def lua_quote(val: str) -> str:
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{escaped}"'
+
+
+def detect_lan_hosts() -> list[str]:
+    hosts: list[str] = []
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, check=False)
+            local_name = r.stdout.strip()
+            if local_name:
+                hosts.append(f"{local_name}.local")
+        except Exception:
+            pass
+        for iface in ("en0", "en1"):
+            try:
+                r = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, check=False)
+                ip = r.stdout.strip()
+                if ip and ip not in hosts:
+                    hosts.append(ip)
+            except Exception:
+                pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and ip not in hosts:
+            hosts.append(ip)
+    except Exception:
+        pass
+    return hosts
+
+
+def patch_game_tree(
+    game_dir: Path,
+    mod_dir: Path,
+    disable_crt: bool = False,
+    seed_save_dir: Path | None = None,
+    sync_cfg: dict | None = None,
+) -> None:
     print("==> Applying iOS mobile compatibility patches (from balatro-mobile-maker)...")
 
     # 1. Mobile OS compatibility in globals.lua (removes mobile exit loadstring)
@@ -182,6 +232,24 @@ def patch_game_tree(game_dir: Path, mod_dir: Path, disable_crt: bool = False) ->
     )
     apply_line_patch(
         game_dir / "main.lua",
+        "G:start_up()",
+        "\n".join(
+            [
+                "\t-- Balatro Advisor: pre-seed Steam save (if bundled) before G:start_up() reads profile.jkr",
+                "\tpcall(function()",
+                "\t\tlocal fn = love.filesystem.load('BalatroAdvisor/save_sync.lua')",
+                "\t\tif fn then",
+                "\t\t\tlocal ss = fn()",
+                "\t\t\tif ss and ss.bootstrap_before_startup then ss.bootstrap_before_startup() end",
+                "\t\tend",
+                "\tend)",
+                "\tG:start_up()",
+            ]
+        ),
+        "main.lua pre-startup Steam save seed",
+    )
+    apply_line_patch(
+        game_dir / "main.lua",
         "love.mouse.setVisible(false)",
         "\n".join(
             [
@@ -216,6 +284,49 @@ def patch_game_tree(game_dir: Path, mod_dir: Path, disable_crt: bool = False) ->
         shutil.copy2(src, dest_mod / fname)
     print(f"==> Embedded {len(ADVISOR_FILES)} Balatro Advisor modules into game.love/BalatroAdvisor/")
 
+    # 7. Optional: pre-seed Steam save files (1/, 2/, 3/: profile.jkr, meta.jkr, save.jkr)
+    if seed_save_dir is not None:
+        seed_dest = dest_mod / "seed_save"
+        manifest_lines = ["return {"]
+        seeded_files = []
+        for slot in ("1", "2", "3"):
+            for fname in ("profile.jkr", "meta.jkr", "save.jkr"):
+                src_file = seed_save_dir / slot / fname
+                if src_file.is_file() and src_file.stat().st_size > 0:
+                    data = src_file.read_bytes()
+                    st = src_file.stat()
+                    dst_file = seed_dest / slot / fname
+                    dst_file.parent.mkdir(parents=True, exist_ok=True)
+                    dst_file.write_bytes(data)
+                    rel = f"{slot}/{fname}"
+                    manifest_lines.append(
+                        f"  [{lua_quote(rel)}] = {{ crc = {lua_quote(crc32_hex(data))}, size = {len(data)}, mtime = {st.st_mtime:.3f} }},"
+                    )
+                    seeded_files.append(rel)
+        manifest_lines.append("}\n")
+        if seeded_files:
+            (seed_dest / "seed_manifest.lua").write_text("\n".join(manifest_lines), encoding="utf-8")
+            print(f"==> Embedded Steam save seed ({len(seeded_files)} files: {', '.join(seeded_files)})")
+        else:
+            print(f"==> Warning: --seed-save {seed_save_dir} had no profile.jkr/meta.jkr/save.jkr files")
+
+    # 8. Optional: embed LAN two-way sync configuration (never committed to git)
+    if sync_cfg:
+        hosts_lua = ", ".join(lua_quote(h) for h in sync_cfg["hosts"])
+        port = int(sync_cfg.get("port", 18765))
+        token = str(sync_cfg.get("token", ""))
+        timeout = float(sync_cfg.get("timeout", 1.8))
+        cfg_lua = (
+            "return {\n"
+            f"  hosts = {{ {hosts_lua} }},\n"
+            f"  port = {port},\n"
+            f"  token = {lua_quote(token)},\n"
+            f"  timeout = {timeout:.2f},\n"
+            "}\n"
+        )
+        (dest_mod / "sync_config.lua").write_text(cfg_lua, encoding="utf-8")
+        print(f"==> Embedded LAN save sync config (hosts={', '.join(sync_cfg['hosts'])}, port={port})")
+
 
 def pack_love(game_dir: Path, out_love: Path) -> None:
     print(f"==> Packing patched game.love -> {out_love}")
@@ -249,13 +360,20 @@ def build_ipa(
                 continue
 
             data = zin.read(item.filename)
-            if item.filename == "Payload/Balatro.app/Info.plist" and (display_name or bundle_id):
+            if item.filename == "Payload/Balatro.app/Info.plist":
                 pl = plistlib.loads(data)
                 if display_name:
                     pl["CFBundleDisplayName"] = display_name
                     pl["CFBundleName"] = display_name
                 if bundle_id:
                     pl["CFBundleIdentifier"] = bundle_id
+                # Enable iOS 14+ Local Network permission & plain HTTP to LAN Mac for two-way Steam save sync
+                pl["NSLocalNetworkUsageDescription"] = (
+                    "Syncs your Balatro Steam save files with your Mac over local Wi-Fi."
+                )
+                ats = dict(pl.get("NSAppTransportSecurity") or {})
+                ats["NSAllowsLocalNetworking"] = True
+                pl["NSAppTransportSecurity"] = ats
                 data = plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
 
             # Preserve exact ZipInfo metadata (especially Unix executable bit 0755 on Payload/Balatro.app/Balatro)
@@ -292,6 +410,11 @@ def main() -> int:
     ap.add_argument("--display-name", default="Balatro Advisor", help="iOS Home Screen app name")
     ap.add_argument("--bundle-id", default="org.htf65jud.balatro.advisor", help="iOS CFBundleIdentifier")
     ap.add_argument("--disable-crt", action="store_true", help="Disable CRT shader")
+    ap.add_argument("--seed-save", help="Optional Steam Balatro save dir to pre-seed into the IPA on first launch")
+    ap.add_argument("--sync-config", help="Optional save_sync_server.py config.json to embed LAN sync settings")
+    ap.add_argument("--sync-host", help="Comma-separated Mac LAN hostnames/IPs for save sync (e.g. MyMac.local,192.168.1.10)")
+    ap.add_argument("--sync-port", type=int, help="Save sync server port (default: from --sync-config or 18765)")
+    ap.add_argument("--sync-token", help="Save sync auth token (default: from --sync-config)")
     args = ap.parse_args()
 
     love_src = locate_balatro_love(args.love)
@@ -299,6 +422,30 @@ def main() -> int:
     out_ipa = Path(args.out).expanduser().resolve()
     cache_ipa = Path(tempfile.gettempdir()) / "balatro-ios-cache/balatro-base.ipa"
     base_ipa = ensure_base_ipa(cache_ipa, args.base_ipa)
+
+    seed_save_dir = Path(args.seed_save).expanduser().resolve() if args.seed_save else None
+    if seed_save_dir is not None and not seed_save_dir.is_dir():
+        raise FileNotFoundError(f"Seed save directory not found: {seed_save_dir}")
+
+    sync_cfg: dict | None = None
+    if args.sync_config or args.sync_host or args.sync_token:
+        file_cfg: dict = {}
+        if args.sync_config:
+            cp = Path(args.sync_config).expanduser().resolve()
+            if not cp.is_file():
+                raise FileNotFoundError(f"Sync config not found: {cp}")
+            file_cfg = json.loads(cp.read_text(encoding="utf-8"))
+        hosts = [h.strip() for h in (args.sync_host or "").split(",") if h.strip()]
+        if not hosts:
+            hosts = detect_lan_hosts()
+        if not hosts:
+            raise RuntimeError("Could not detect LAN hosts; pass --sync-host MyMac.local,192.168.x.x")
+        sync_cfg = {
+            "hosts": hosts,
+            "port": args.sync_port or int(file_cfg.get("port", 18765)),
+            "token": args.sync_token if args.sync_token is not None else str(file_cfg.get("token", "")),
+            "timeout": 1.8,
+        }
 
     print(f"==> Source game: {love_src}")
     print(f"==> Advisor mod: {mod_dir}")
@@ -310,7 +457,13 @@ def main() -> int:
         with zipfile.ZipFile(love_src, "r") as zf:
             zf.extractall(game_dir)
 
-        patch_game_tree(game_dir, mod_dir, disable_crt=args.disable_crt)
+        patch_game_tree(
+            game_dir,
+            mod_dir,
+            disable_crt=args.disable_crt,
+            seed_save_dir=seed_save_dir,
+            sync_cfg=sync_cfg,
+        )
 
         game_love = work / "game.love"
         pack_love(game_dir, game_love)
