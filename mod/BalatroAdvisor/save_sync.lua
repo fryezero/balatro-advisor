@@ -646,8 +646,9 @@ local queued_manual = false
 local debounce_timer = 0
 local last_focus_sync_time = -100
 local last_status_text = nil
-local last_file_handler_sent_time = nil
 local last_stage = nil
+local last_state = nil
+local last_run_won = false
 local hooks_installed = false
 
 local function load_sync_config()
@@ -753,28 +754,46 @@ local function handle_sync_result(res, show_toast_fn)
 
     local toast_msg = nil
     local toast_col = nil
+    local in_quiet_gameplay = is_in_active_run()
+        and (not G or not G.STATES or G.STATE ~= G.STATES.GAME_OVER)
+        and (not G or not G.GAME or not G.GAME.won)
+    local allow_auto_toast = (res.manual == true) or (not in_quiet_gameplay)
+
     if res.status == "synced" then
         if pulled_n > 0 and pushed_n == 0 then
             last_status_text = "Pulled"
-            toast_msg = string.format("STEAM SAVE SYNCED FROM MAC (%d)", pulled_n)
-            toast_col = G and G.C and G.C.GREEN
+            if allow_auto_toast then
+                toast_msg = string.format("STEAM SAVE SYNCED FROM MAC (%d)", pulled_n)
+                toast_col = G and G.C and G.C.GREEN
+            end
         elseif pushed_n > 0 and pulled_n == 0 then
             last_status_text = "Saved"
-            toast_msg = "PROGRESS SYNCED TO MAC STEAM"
-            toast_col = G and G.C and G.C.BLUE
+            if res.manual then
+                toast_msg = "PROGRESS SYNCED TO MAC STEAM"
+                toast_col = G and G.C and G.C.BLUE
+            elseif allow_auto_toast then
+                toast_msg = "MATCH SYNCED TO MAC STEAM"
+                toast_col = G and G.C and G.C.BLUE
+            end
         elseif pulled_n > 0 and pushed_n > 0 then
             last_status_text = "Synced"
-            toast_msg = string.format("SYNCED WITH MAC (%d IN / %d OUT)", pulled_n, pushed_n)
-            toast_col = G and G.C and G.C.GREEN
+            if allow_auto_toast then
+                toast_msg = string.format("SYNCED WITH MAC (%d IN / %d OUT)", pulled_n, pushed_n)
+                toast_col = G and G.C and G.C.GREEN
+            end
         elseif del_loc_n > 0 or del_rem_n > 0 then
             last_status_text = "Synced"
-            toast_msg = "RUN STATE SYNCED WITH MAC"
-            toast_col = G and G.C and G.C.BLUE
+            if allow_auto_toast then
+                toast_msg = "MATCH SYNCED TO MAC STEAM"
+                toast_col = G and G.C and G.C.BLUE
+            end
         end
     elseif res.status == "mac_open" then
         last_status_text = "Mac Open"
-        toast_msg = "CLOSE BALATRO ON MAC TO SYNC"
-        toast_col = G and G.C and G.C.ORANGE
+        if allow_auto_toast then
+            toast_msg = "CLOSE BALATRO ON MAC TO SYNC"
+            toast_col = G and G.C and G.C.ORANGE
+        end
     elseif res.status == "up_to_date" then
         last_status_text = "Synced"
         if res.manual then
@@ -859,16 +878,22 @@ function M.update(dt, show_toast_fn)
         end
     end
 
-    -- 2. Detect Balatro flushing saves via G.FILE_HANDLER.last_sent_time
-    if G and G.FILE_HANDLER and G.FILE_HANDLER.last_sent_time then
-        if last_file_handler_sent_time ~= nil and G.FILE_HANDLER.last_sent_time ~= last_file_handler_sent_time then
-            -- Wait 2.0s so Balatro's save_manager thread finishes writing .jkr to disk
+    -- 2. Sync cleanly after a match ends (Game Over, Ante 8 Win, or returning to Main Menu)
+    --    Never spam syncs or toasts during active hands/discards/shops; app backgrounding
+    --    (love.focus(false)) handles silent mid-run handoff if you switch to your Mac mid-match.
+    if G and G.STATES and G.STATE ~= last_state then
+        if G.STATE == G.STATES.GAME_OVER then
             M.schedule_sync(2.0, "two_way")
         end
-        last_file_handler_sent_time = G.FILE_HANDLER.last_sent_time
+        last_state = G.STATE
     end
 
-    -- 3. Detect leaving a run back to Main Menu (ensures finished-run save.jkr removal syncs)
+    local run_won = (G and G.GAME and G.GAME.won) == true
+    if run_won and not last_run_won then
+        M.schedule_sync(2.0, "push_only")
+    end
+    last_run_won = run_won
+
     if G and G.STAGES and G.STAGE ~= last_stage then
         if last_stage == G.STAGES.RUN and G.STAGE == G.STAGES.MAIN_MENU then
             M.schedule_sync(1.5, "two_way")
@@ -876,7 +901,7 @@ function M.update(dt, show_toast_fn)
         last_stage = G.STAGE
     end
 
-    -- 4. Debounced sync dispatch
+    -- 3. Debounced sync dispatch
     if debounce_timer > 0 then
         debounce_timer = debounce_timer - (dt or 0.016)
         if debounce_timer <= 0 then
