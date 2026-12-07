@@ -140,19 +140,30 @@ def patch_game_tree(game_dir: Path, mod_dir: Path, disable_crt: bool = False) ->
         "button_callbacks.lua iOS high-DPI",
     )
 
-    # 3. OpenGL ES flame shader precision fix
-    apply_line_patch(
-        game_dir / "resources/shaders/flame.fs",
-        "#endif",
-        "#endif\n#ifdef GL_ES\n\tprecision MY_HIGHP_OR_MEDIUMP float;\n#endif",
-        "flame.fs GLES precision header",
-    )
-    apply_line_patch(
-        game_dir / "resources/shaders/flame.fs",
-        "vec4 effect( vec4 colour, Image texture, vec2 texture_coords, vec2 screen_coords )",
-        "mediump vec4 effect( mediump vec4 colour, Image texture, vec2 texture_coords, vec2 screen_coords )",
-        "flame.fs GLES mediump effect",
-    )
+    # 3. OpenGL ES flame shader highp-local fix (keep LÖVE's default precision & effect() signature
+    #    intact so Apple's strict GLSL ES compiler never hits parameter-precision mismatch on effect()!)
+    flame_path = game_dir / "resources/shaders/flame.fs"
+    flame_txt = flame_path.read_text(encoding="utf-8")
+    flame_replacements = [
+        ("    vec2 uv = ", "    MY_HIGHP_OR_MEDIUMP vec2 uv = "),
+        ("    vec2 floored_uv = ", "    MY_HIGHP_OR_MEDIUMP vec2 floored_uv = "),
+        ("    vec2 uv_scaled_centered = ", "    MY_HIGHP_OR_MEDIUMP vec2 uv_scaled_centered = "),
+        ("    vec2 flame_up_vec = ", "    MY_HIGHP_OR_MEDIUMP vec2 flame_up_vec = "),
+        ("    float scale_fac = ", "    MY_HIGHP_OR_MEDIUMP float scale_fac = "),
+        ("    vec2 sv = ", "    MY_HIGHP_OR_MEDIUMP vec2 sv = "),
+        ("    float speed = ", "    MY_HIGHP_OR_MEDIUMP float speed = "),
+        ("\tvec2 sv2 = ", "\tMY_HIGHP_OR_MEDIUMP vec2 sv2 = "),
+        ("\tfloat smoke_res = ", "\tMY_HIGHP_OR_MEDIUMP float smoke_res = "),
+    ]
+    replaced_n = 0
+    for old, new in flame_replacements:
+        if old in flame_txt:
+            flame_txt = flame_txt.replace(old, new, 1)
+            replaced_n += 1
+    if replaced_n < 5:
+        raise RuntimeError(f"Unexpected flame.fs layout (only matched {replaced_n} lines)")
+    flame_path.write_text(flame_txt, encoding="utf-8")
+    print(f"  [patch ok] flame.fs GLES highp locals ({replaced_n} vars, effect() signature preserved)")
 
     # 4. conf.lua high-DPI scaling
     apply_line_patch(
