@@ -80,6 +80,7 @@ Following the advisor is not a guaranteed win, and these numbers are for an auto
 | **Any Mode** | `[H]` | Collapse / expand the advisor panel |
 | **Any Mode** | `[P]` | Toggle live score preview calculator (`DVPreview`) ON/OFF |
 | **Any Mode** | `[M]` | Toggle **Ante 8 Win** ↔ **Endless High-Score** strategy mode |
+| **In Run** | `[A]` | Toggle **Auto Play** ON/OFF (game plays itself guided by the advisor; auto-pauses on Ante 8 Win / Game Over) |
 
 The panel button for a preselected step changes to `[Space] ...` so you can see what Space will do. `[Space]` can be turned off in **Mods → Balatro Advisor → Config**.
 
@@ -154,6 +155,7 @@ mod/BalatroAdvisor/
 ├── config.lua               # Persistent user config (Ante8/Endless, Safe-Farm, BP Micro)
 ├── main.lua                 # HUD, hotkeys, Config UI, background analysis runner
 ├── quick_actions.lua        # [1] preselect / [Space] confirm: maps each recommendation to a game button
+├── auto_play.lua            # [A] / Auto Play toggle: autonomous play controller with Cash Out & safety guards
 ├── save_sync.lua            # Optional background two-way LAN Steam save sync & pre-seed importer (iOS)
 ├── fast_sim.lua             # The scoring engine: every vanilla Joker, card effect and Boss Blind
 ├── advisor_engine.lua       # Play/discard decisions, round solver, Joker ordering, The Mouth planning

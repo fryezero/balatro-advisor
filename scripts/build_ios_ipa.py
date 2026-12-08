@@ -45,6 +45,7 @@ ADVISOR_FILES = [
     "pack_advisor.lua",
     "blind_advisor.lua",
     "quick_actions.lua",
+    "auto_play.lua",
     "save_sync.lua",
     "main.lua",
     "config.lua",

@@ -72,6 +72,8 @@ local ConsumableAdvisor = load_mod_file("consumable_advisor.lua")
 local PackAdvisor = load_mod_file("pack_advisor.lua")
 local BlindAdvisor = load_mod_file("blind_advisor.lua")
 local QA = load_mod_file("quick_actions.lua")
+local ok_auto, AutoPlay = pcall(load_mod_file, "auto_play.lua")
+if not ok_auto then AutoPlay = nil end
 local ok_sync, SaveSync = pcall(load_mod_file, "save_sync.lua")
 if not ok_sync then SaveSync = nil end
 
@@ -86,6 +88,7 @@ BALATRO_ADVISOR = {
     pack = PackAdvisor,
     blind = BlindAdvisor,
     quick = QA,
+    auto = AutoPlay,
     save_sync = SaveSync,
     config = mod_config,
     result = nil,
@@ -98,6 +101,7 @@ BALATRO_ADVISOR = {
     sig_poll_timer = 0,
     hud = nil,
     mobile_dock = nil,
+    auto_pill = nil,
     force_mobile_dock = false,
 }
 
@@ -347,6 +351,30 @@ local function hk(src, text)
     return (k and ("[" .. k .. "] ") or "") .. text
 end
 
+local function auto_toggle_button(scale, padding)
+    if not AutoPlay then return nil end
+    local on = AutoPlay.is_enabled()
+    local lbl = on
+        and (is_touch_ui() and "STOP AUTO" or "[A] STOP")
+        or (is_touch_ui() and "Auto" or "[A] Auto")
+    return {
+        n = G.UIT.C,
+        config = {
+            align = "cm",
+            colour = on and G.C.RED or G.C.BOOSTER,
+            r = 0.1,
+            padding = padding or 0.06,
+            minw = on and (is_touch_ui() and 1.10 or 0.95) or (is_touch_ui() and 0.72 or 0.85),
+            emboss = 0.04,
+            button = "advisor_toggle_auto",
+            hover = true,
+        },
+        nodes = {
+            { n = G.UIT.T, config = { text = lbl, scale = scale or 0.27, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+    }
+end
+
 local function mode_toggle_button(scale, padding)
     if not is_mobile then return nil end
     local is_end = (mod_config.goal_mode == "ENDLESS")
@@ -490,6 +518,8 @@ local function build_shop_hud_definition(res)
 
     local mbtn = mode_toggle_button(0.27, 0.06)
     if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+    local abtn = auto_toggle_button(0.27, 0.06)
+    if abtn then btn_nodes[#btn_nodes + 1] = abtn end
     local sbtn = sync_button(0.27, 0.06)
     if sbtn then btn_nodes[#btn_nodes + 1] = sbtn end
 
@@ -602,6 +632,9 @@ local function build_pack_hud_definition(res)
             local extra_btn = extra_step_button(0.27, 0.045)
             if extra_btn then top_cols[#top_cols + 1] = extra_btn end
 
+            local abtn_p = auto_toggle_button(0.25, 0.045)
+            if abtn_p then top_cols[#top_cols + 1] = abtn_p end
+
             top_cols[#top_cols + 1] = {
                 n = G.UIT.C,
                 config = {
@@ -674,6 +707,8 @@ local function build_pack_hud_definition(res)
 
     local mbtn = mode_toggle_button(0.27, 0.06)
     if mbtn then btn_nodes[#btn_nodes + 1] = mbtn end
+    local abtn = auto_toggle_button(0.27, 0.06)
+    if abtn then btn_nodes[#btn_nodes + 1] = abtn end
     local sbtn = sync_button(0.27, 0.06)
     if sbtn then btn_nodes[#btn_nodes + 1] = sbtn end
 
@@ -778,6 +813,8 @@ local function build_blind_select_hud_definition(res)
 
         local mbtn_b = mode_toggle_button(0.25, 0.045)
         if mbtn_b then top_cols[#top_cols + 1] = mbtn_b end
+        local abtn_b = auto_toggle_button(0.25, 0.045)
+        if abtn_b then top_cols[#top_cols + 1] = abtn_b end
         local sbtn_b = sync_button(0.25, 0.045)
         if sbtn_b then top_cols[#top_cols + 1] = sbtn_b end
 
@@ -1147,6 +1184,8 @@ local function build_hud_definition()
 
     local mbtn_h = mode_toggle_button(0.27, 0.07)
     if mbtn_h then btn_nodes[#btn_nodes + 1] = mbtn_h end
+    local abtn_h = auto_toggle_button(0.27, 0.07)
+    if abtn_h then btn_nodes[#btn_nodes + 1] = abtn_h end
     local sbtn_h = sync_button(0.27, 0.07)
     if sbtn_h then btn_nodes[#btn_nodes + 1] = sbtn_h end
 
@@ -1285,15 +1324,33 @@ local function build_mobile_dock_definition(mode, res, dock_w)
             n = G.UIT.R,
             config = { align = "cm", padding = 0.05 },
             nodes = {
-                make_dock_button("Show", "Advisor", G.C.BLUE, "advisor_toggle_collapse", btn_w, 0.92, 0.36),
+                make_dock_button("Show", "Advisor", G.C.BLUE, "advisor_toggle_collapse", btn_w, 0.90, 0.35),
             },
         }
+        if AutoPlay then
+            local auto_on = AutoPlay.is_enabled()
+            rows[#rows + 1] = {
+                n = G.UIT.R,
+                config = { align = "cm", padding = 0.05 },
+                nodes = {
+                    make_dock_button(
+                        auto_on and "STOP AUTO" or "Auto: OFF",
+                        auto_on and "Playing..." or nil,
+                        auto_on and G.C.RED or G.C.BOOSTER,
+                        "advisor_toggle_auto",
+                        btn_w,
+                        auto_on and 0.85 or 0.70,
+                        0.32
+                    ),
+                },
+            }
+        end
         if has_sync then
             rows[#rows + 1] = {
                 n = G.UIT.R,
                 config = { align = "cm", padding = 0.05 },
                 nodes = {
-                    make_dock_button("Sync", nil, G.C.GREEN, "advisor_sync_now", btn_w, 0.70, 0.31),
+                    make_dock_button("Sync", nil, G.C.GREEN, "advisor_sync_now", btn_w, 0.68, 0.31),
                 },
             }
         end
@@ -1508,6 +1565,26 @@ local function build_mobile_dock_definition(mode, res, dock_w)
         }
     end
 
+    -- Dedicated Auto-Play toggle button (big, clear, turns bright red STOP AUTO when active)
+    if AutoPlay then
+        local auto_on = AutoPlay.is_enabled()
+        rows[#rows + 1] = {
+            n = G.UIT.R,
+            config = { align = "cm", padding = 0.05 },
+            nodes = {
+                make_dock_button(
+                    auto_on and "STOP AUTO" or "Auto Play",
+                    auto_on and "Tap to take over" or nil,
+                    auto_on and G.C.RED or G.C.BOOSTER,
+                    "advisor_toggle_auto",
+                    btn_w,
+                    auto_on and 0.88 or 0.68,
+                    auto_on and 0.34 or 0.31
+                ),
+            },
+        }
+    end
+
     -- Utility row: Ante8/Endless + Sync (side by side, big thumb targets)
     local is_end = (mod_config.goal_mode == "ENDLESS")
     local mode_lbl = is_end and "Endless" or "Ante8"
@@ -1557,8 +1634,79 @@ local function build_mobile_dock_definition(mode, res, dock_w)
     }
 end
 
+function BALATRO_ADVISOR.hide_auto_pill()
+    if BALATRO_ADVISOR.auto_pill then
+        pcall(function() BALATRO_ADVISOR.auto_pill:remove() end)
+        BALATRO_ADVISOR.auto_pill = nil
+    end
+end
+
+-- Persistent floating STOP AUTO kill-switch while Auto Play is running between decision screens
+-- (e.g. during card animations, scoring, or Cash Out) so you can stop Auto at any millisecond!
+function BALATRO_ADVISOR.sync_auto_pill()
+    local need_pill = AutoPlay and AutoPlay.is_enabled()
+        and not BALATRO_ADVISOR.headless
+        and not BALATRO_ADVISOR.hud
+        and not BALATRO_ADVISOR.mobile_dock
+        and G and G.STAGES and G.STAGE == G.STAGES.RUN
+        and G.ROOM_ATTACH ~= nil
+
+    if not need_pill then
+        BALATRO_ADVISOR.hide_auto_pill()
+        return
+    end
+    if BALATRO_ADVISOR.auto_pill then return end
+
+    local side_dock = use_mobile_side_dock()
+    if side_dock and G then
+        G.DRAW_HASH_BUFF = math.max(G.DRAW_HASH_BUFF or 2, 8)
+    end
+
+    local dock_w = side_dock
+        and math.min(2.85, math.max(2.15, get_mobile_right_space() - 0.72))
+        or 2.15
+    local btn_w = math.max(1.75, dock_w - 0.28)
+    local lbl = is_touch_ui() and "STOP AUTO" or "[A] STOP AUTO"
+    local def = {
+        n = G.UIT.ROOT,
+        config = {
+            align = "cm",
+            colour = G.C.DYN_UI.DARK,
+            outline = 1,
+            outline_colour = G.C.RED,
+            r = 0.16,
+            padding = 0.09,
+            emboss = 0.06,
+        },
+        nodes = {
+            {
+                n = G.UIT.R,
+                config = { align = "cm", padding = 0.02 },
+                nodes = {
+                    make_dock_button(lbl, "Auto Playing...", G.C.RED, "advisor_toggle_auto", btn_w, 0.90, 0.34),
+                },
+            },
+        },
+    }
+
+    local box_cfg
+    if side_dock then
+        local right_space = get_mobile_right_space()
+        local x_off = math.max(0.14, (right_space - dock_w - 0.24) * 0.36)
+        box_cfg = { align = "cr", offset = { x = x_off, y = 0 }, major = G.ROOM_ATTACH, bond = "Weak" }
+    else
+        box_cfg = { align = "tri", offset = { x = -0.25, y = 0.25 }, major = G.ROOM_ATTACH, bond = "Weak" }
+    end
+
+    local ok, box = pcall(UIBox, { definition = def, config = box_cfg })
+    if ok and box then
+        BALATRO_ADVISOR.auto_pill = box
+    end
+end
+
 function BALATRO_ADVISOR.render_hud()
     BALATRO_ADVISOR.hide_hud()
+    BALATRO_ADVISOR.hide_auto_pill()
     local mode = get_active_mode()
     if not mode or not G.jokers then return end
 
@@ -1785,6 +1933,17 @@ G.FUNCS.advisor_sync_now = function(e)
     SaveSync.request_sync("two_way", true)
 end
 
+G.FUNCS.advisor_toggle_auto = function(e)
+    if not AutoPlay then return end
+    play_sound("button")
+    if not AutoPlay.is_enabled() and not mod_config.enabled then
+        mod_config.enabled = true
+        save_config(mod_config)
+        BALATRO_ADVISOR.last_sig = nil
+    end
+    AutoPlay.toggle(is_touch_ui())
+end
+
 -- Toggle Strategy Mode: Ante 8 Win <-> Endless High-Score with [M] (or Mode button on mobile)!
 G.FUNCS.advisor_toggle_goal_mode = function(e)
     mod_config.goal_mode = (mod_config.goal_mode == "ENDLESS") and "ANTE8" or "ENDLESS"
@@ -1989,6 +2148,41 @@ QA.init({
     end,
 })
 
+if AutoPlay then
+    AutoPlay.init({
+        qa = QA,
+        get_mode = get_active_mode,
+        signature = compute_state_signature,
+        fresh = function(mode)
+            return BALATRO_ADVISOR.result ~= nil
+                and BALATRO_ADVISOR.co == nil
+                and (BALATRO_ADVISOR.delay_timer or 0) <= 0
+                and BALATRO_ADVISOR.result_sig ~= nil
+                and BALATRO_ADVISOR.result_sig == compute_state_signature(mode)
+        end,
+        show_toast = function(title, sub, col, dur)
+            BALATRO_ADVISOR.show_toast(title, sub, col, dur)
+        end,
+        on_toggle = function(enabled)
+            if not BALATRO_ADVISOR.headless then
+                if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then
+                    BALATRO_ADVISOR.render_hud()
+                else
+                    BALATRO_ADVISOR.sync_auto_pill()
+                end
+            end
+        end,
+    })
+
+    if type(add_round_eval_row) == "function" then
+        local orig_add_round_eval_row = add_round_eval_row
+        function add_round_eval_row(config)
+            AutoPlay.on_round_eval_row(config)
+            return orig_add_round_eval_row(config)
+        end
+    end
+end
+
 -- Panel buttons: clicking one preselects its step, exactly like its hotkey.
 -- On touch devices (iOS/Android), tapping an already-armed button confirms it directly!
 local function arm_or(src, fallback)
@@ -2045,6 +2239,10 @@ function Controller:key_press_update(key, dt)
     end
     if key == "m" then
         G.FUNCS.advisor_toggle_goal_mode()
+        return
+    end
+    if key == "a" then
+        G.FUNCS.advisor_toggle_auto()
         return
     end
 
@@ -2127,8 +2325,13 @@ function Game:update(dt)
         end)
     end
 
+    if AutoPlay then
+        AutoPlay.update(dt)
+    end
+
     if not mod_config.enabled then
         if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then BALATRO_ADVISOR.hide_hud() end
+        BALATRO_ADVISOR.hide_auto_pill()
         BALATRO_ADVISOR.co = nil
         return
     end
@@ -2139,6 +2342,7 @@ function Game:update(dt)
         if BALATRO_ADVISOR.hud or BALATRO_ADVISOR.mobile_dock then
             BALATRO_ADVISOR.hide_hud()
         end
+        BALATRO_ADVISOR.sync_auto_pill()
         BALATRO_ADVISOR.mode = nil
         BALATRO_ADVISOR.last_sig = nil
         BALATRO_ADVISOR.co = nil
@@ -2147,6 +2351,7 @@ function Game:update(dt)
         BALATRO_ADVISOR.sig_poll_timer = 0
         return
     end
+    BALATRO_ADVISOR.hide_auto_pill()
 
     -- Poll state signature at 10Hz instead of every frame
     BALATRO_ADVISOR.sig_poll_timer = BALATRO_ADVISOR.sig_poll_timer - (dt or 0.016)
